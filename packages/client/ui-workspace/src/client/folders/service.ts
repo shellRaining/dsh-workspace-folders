@@ -17,7 +17,7 @@ import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceFolder, WorkspaceFolderState } from '../../folders/types.ts'
-import remote from '../../../lib/typert.remote-client.js'
+import remote from '#workspace-folders-remote'
 import { en, zh, type WorkspaceFolderKey } from './locales.ts'
 
 /** Locale namespace owned by the folder layer. */

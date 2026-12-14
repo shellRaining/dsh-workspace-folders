@@ -13,7 +13,7 @@
 
 上游文件里的接入点，改动保持在几行以内，新增的属性和注释都带 `Workspace folders fork` 字样：
 
-- `package.json`：`./typert`、`./remote`、`./folders` 三个导出和对应的 `files` 条目。Typert 生成器要求这些字段，包名和版本号保持上游原样。
+- `package.json`：Typert 生成器需要 `./typert`、`./remote`、`./folders` 三个导出和对应的 `files` 条目。用 `#workspace-folders-remote` 引用生成的客户端模块，确保从 `src/` 和 `lib/types/` 打包时都能找到它。包名和版本号保持上游原样。
 - `src/index.ts`：在空的 `apply` 后面加默认导出，并把上游的 `Config` 挂到默认导出上。上游测试要求 `apply` 和 `Config` 继续存在，Loader 优先使用默认导出，同步给浏览器的 Config 也从默认导出上读取。
 - `src/client/index.ts`：调用 `installWorkspaceFolders`，把 `folders` 放进浏览器的注入对象。
 - `src/client/contract/slots.ts`：`WorkspaceBrowserInjected` 的可选字段 `folders`。
