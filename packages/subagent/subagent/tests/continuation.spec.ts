@@ -1,4 +1,7 @@
+/* oxlint-disable typescript/no-unsafe-assignment -- Vitest asymmetric matchers are typed as any. */
+
 import { listChildren } from '../src/list-children.ts'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { mountWorkingDirectoryFixture } from './working-directory-fixture.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -103,7 +106,7 @@ async function setupWith(
       rmSync(persistedRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     })
   }
-  const loop = await ctx.plugin(AgentLoop, { agents: [] })
+  const loop = await ctx.plugin(AgentLoop, {})
   if (options.sessionQuery !== false) await ctx.plugin(TestSessionQuery)
   await mountWorkingDirectoryFixture(ctx)
   if (ctx.get('sessionProjections') === undefined) await ctx.plugin(SessionProjectionRegistry)
@@ -272,6 +275,7 @@ describe('continuable activation capacity', () => {
     const ctx = new Context()
     try {
       await mountWorkingDirectoryFixture(ctx)
+      await ctx.plugin(PersistedSessionDataService)
       if (ctx.get('sessionProjections') === undefined) await ctx.plugin(SessionProjectionRegistry)
       await expect(ctx.plugin(SubagentRuntime, { maxActiveSubagents })).rejects.toThrow()
     } finally {
@@ -283,6 +287,7 @@ describe('continuable activation capacity', () => {
     const ctx = new Context()
     try {
       await mountWorkingDirectoryFixture(ctx)
+      await ctx.plugin(PersistedSessionDataService)
       if (ctx.get('sessionProjections') === undefined) await ctx.plugin(SessionProjectionRegistry)
       const live = await liveConfig(ctx, SubagentRuntime, { maxDepth: 4 })
       subagentConfigs.set(ctx, live)
@@ -778,7 +783,9 @@ describe('SubagentRuntime.startActivation', () => {
     }, { global: true })
 
     await expect(ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' }))
-      .rejects.toThrow(/start publication failed/)
+      .rejects.toThrow(expect.objectContaining({
+        errors: expect.arrayContaining([expect.objectContaining({ message: expect.stringContaining('start publication failed') })]),
+      }))
 
     await vi.waitFor(() => {
       expect(ctx.agents.list().map(agent => agent.id)).toEqual([brandString<SessionId>('parent')])
@@ -797,7 +804,7 @@ describe('SubagentRuntime.startActivation', () => {
     expect(ctx.agents.list().map(agent => agent.id)).toEqual([brandString<SessionId>('parent')])
   })
 
-  it('rejects an invalid continuable depth cap before provider preparation', async () => {
+  it('rejects an invalid continuable depth cap before creating the child', async () => {
     const { ctx, parent } = await setup([])
     await expect(ctx.subagents.startActivation({
       delivery: 'parent',
@@ -1790,7 +1797,7 @@ describe('target-only Queue residency routing', () => {
       capabilities: { agentOptions: false, agentPreset: false, outputSchema: false, depthLimit: false },
       inheritsParentContext: false,
       start: async () => { throw new Error('one-shot start is not used') },
-      prepareContinuable: () => Promise.resolve({}),
+      continuable: true,
     })
     const starts: SubagentRunInfo[] = []
     const ends: SubagentRunEndInfo[] = []
@@ -2545,7 +2552,7 @@ describe('continuable durability and teardown', () => {
       await persistence.dispose()
       rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     })
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, {})
     await ctx.plugin(TestSessionQuery)
     await mountWorkingDirectoryFixture(ctx)
     if (ctx.get('sessionProjections') === undefined) await ctx.plugin(SessionProjectionRegistry)
@@ -4057,6 +4064,25 @@ describe('continuable settlement delivery', () => {
     )
   })
 
+  it('tells the parent which failure ended the child turn', async () => {
+    const rateLimited: StreamChunk[] = [{
+      type: 'finish',
+      reason: { kind: 'error', failure: { message: 'raw provider body', code: 'RATE_LIMIT', status: 429 } },
+    }]
+    const { ctx, parent } = await setup([rateLimited, textResponse('parent ack')])
+    const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
+    await waitNoActivation(ctx, started.childId)
+
+    await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
+    await expect(started.result).resolves.toEqual({
+      output: [], stopReason: 'error', diagnostic: 'Subagent failure (code: RATE_LIMIT; HTTP status: 429)',
+    })
+    expect(settlementNotices(parent)[0]!.text).toBe(
+      `Background subagent ${started.name} failed before it finished.\nIt left no closing message.\n`
+      + 'Subagent failure (code: RATE_LIMIT; HTTP status: 429)',
+    )
+  })
+
   it('tells the parent a policy-rejected delivery was declined, not finished', async () => {
     const { ctx, parent } = await setup([textResponse('parent ack')])
     // A pre-step rejection on the child — a UserPromptSubmit deny, a policy
@@ -4075,7 +4101,7 @@ describe('continuable settlement delivery', () => {
     )
   })
 
-  it('reports a turn that failed before reaching its first step', async () => {
+  it('keeps input from a failed pre-step parked until the caller clears it', async () => {
     const releaseFirst = Promise.withResolvers<undefined>()
     const adapter = new GatedAdapter([
       { chunks: textResponse('the answer'), gate: releaseFirst.promise },
@@ -4092,16 +4118,23 @@ describe('continuable settlement delivery', () => {
 
     const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
     await queuePrompt(ctx, started.childId, message('second task'))
+    const liveChild = ctx.agents.get(started.childId)!
     releaseFirst.resolve(undefined)
+    await liveChild.whenIdle()
+    await passSettlementCheck(ctx, started.childId)
+    const [queued] = liveChild.inbox.nextTurn
+    expect(queued?.content).toEqual(message('second task'))
+    expect(ctx.agents.get(started.childId)).toBe(liveChild)
+    expect(settlementNotices(parent)).toHaveLength(0)
+    expect(liveChild.inbox.remove(queued!.id)).toBe(true)
     await waitNoActivation(ctx, started.childId)
 
     await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
-    // The parent must not be told the child finished: the delivery it is still
-    // waiting on was claimed out of the inbox and then swallowed by the failure.
     const child = await loadStoredSession(ctx.sessionPersistence, started.childId)
     expect(hasUserText(child.events, 'second task')).toBe(false)
     expect(settlementNotices(parent)[0]!.text).toBe(
-      `Background subagent ${started.name} failed before it finished.\nIts closing message:\nthe answer`,
+      `Background subagent ${started.name} failed before it finished.\nIts closing message:\nthe answer\n`
+      + 'Subagent failure (code: UNKNOWN)',
     )
   })
 
@@ -4166,7 +4199,28 @@ describe('continuable settlement delivery', () => {
     )
   })
 
-  it('reports a child an ancestor interrupted before its first step as stopped', async () => {
+  it('tells the parent that the user stopped the child', async () => {
+    const release = Promise.withResolvers<undefined>()
+    const adapter = new GatedAdapter([
+      { chunks: textResponse('working'), gate: release.promise },
+      { chunks: textResponse('parent ack') },
+    ])
+    const { ctx, parent } = await setupWith(adapter)
+    const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
+    await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+
+    ctx.subagents.interrupt(started.childId, { kind: 'user' })
+    release.resolve(undefined)
+    await waitNoActivation(ctx, started.childId)
+
+    await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
+    expect(settlementNotices(parent)[0]!.text).toBe(
+      `Background subagent ${started.name} was stopped before it finished.\nIt left no closing message.\n`
+      + 'The user stopped this subagent.',
+    )
+  })
+
+  it('keeps an ancestor-stopped child resident while its first input is queued', async () => {
     const atCheckpoint = Promise.withResolvers<undefined>()
     const releaseCheckpoint = Promise.withResolvers<undefined>()
     const adapter = new GatedAdapter([{ chunks: textResponse('parent ack') }])
@@ -4183,7 +4237,14 @@ describe('continuable settlement delivery', () => {
     // The shipped interrupt path: nothing about it runs inside this manager, so
     // no pre-cancel sample could see it — the child's own log has to say so.
     ctx.subagents.interrupt(started.childId, { kind: 'ancestor', agent: parent })
+    const child = ctx.agents.get(started.childId)!
     releaseCheckpoint.resolve(undefined)
+    await child.whenIdle()
+    await passSettlementCheck(ctx, started.childId)
+    expect(child.inbox.nextTurn).toHaveLength(1)
+    expect(ctx.agents.get(started.childId)).toBe(child)
+    expect(settlementNotices(parent)).toHaveLength(0)
+    child.inbox.clear()
     await waitNoActivation(ctx, started.childId)
 
     await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
@@ -4509,7 +4570,7 @@ describe('continuable public API', () => {
       expect(subagents[absent]).toBeUndefined()
     }
     // No steering tool and no report tool are registered by this seam.
-    const names = ctx.tools.schemas().map(schema => schema.name)
+    const names = ctx.tools.getAll().map(schema => schema.name)
     expect(names).not.toContain('report')
     expect(names).not.toContain('steer_subagent')
   })
@@ -4879,7 +4940,7 @@ describe('continuable errors', () => {
       await persistenceFiber.dispose()
       rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     })
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, {})
     await mountWorkingDirectoryFixture(ctx)
     if (ctx.get('sessionProjections') === undefined) await ctx.plugin(SessionProjectionRegistry)
     const serviceFiber = await ctx.plugin(SubagentRuntime)

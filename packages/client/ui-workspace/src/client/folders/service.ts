@@ -9,9 +9,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import { createSnapshotStore, type ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import {
   IconFolderCloseRegular, IconFolderOpenOutlineRegular, IconFolderOpenRegular, IconNewChatOutlineRegular, IconProjectAddOutlineRegular,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { MenuAction } from '@deepseek-ai/dsh-client-ui-context-menu/client'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
@@ -33,7 +33,7 @@ declare module '@deepseek-ai/dsh-client-ui-context-menu/client' {
   }
 }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Workspace folder rows, menus, dialogs, and notices. */
     workspaceFolders: WorkspaceFolderKey

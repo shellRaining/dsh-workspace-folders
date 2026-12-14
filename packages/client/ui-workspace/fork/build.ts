@@ -63,7 +63,7 @@ const peers = { ...upstream.peerDependencies, ...overlay.peerDependencies }
 
 // Types and declarations under the upstream name, as the monorepo checks them.
 generateTypert()
-run(join(root, 'node_modules/.bin/tsc'), ['-b', join(packageDir, 'tsconfig.host.json'), join(packageDir, 'tsconfig.json')])
+run(join(root, 'node_modules/.bin/tsc-compat'), ['-b', join(packageDir, 'tsconfig.json')])
 
 rmSync(outDir, { recursive: true, force: true })
 mkdirSync(join(outDir, 'lib'), { recursive: true })

@@ -24,7 +24,7 @@ function appearance(element: Locator) {
   })
 }
 
-/** A font group can draw its bottom edge on the group or its final row, but not on both. */
+/** The final font registration leaves its outer edge to the enclosing settings card. */
 function fontEndSeparators(expander: Locator) {
   return expander.evaluate((button) => {
     const details = document.getElementById(button.getAttribute('aria-controls')!)
@@ -65,7 +65,6 @@ it('shows complete English settings navigation across sidebar and narrow layouts
   const dialog = page.getByRole('dialog', { name: 'Settings', exact: true })
   const navigation = dialog.getByRole('navigation')
   const entries = navigation.getByRole('button')
-  const pluginsEntry = 'Plugins'
   const screenshots = process.env.DSH_SETTINGS_NAV_SCREENSHOTS
   if (screenshots) await mkdir(screenshots, { recursive: true })
 
@@ -105,11 +104,8 @@ it('shows complete English settings navigation across sidebar and narrow layouts
       for (const label of labels) {
         expect(label).toMatchObject({ fontSize: '14px', lineHeight: '22px', iconWidth: 16, iconHeight: 16 })
         const button = navigation.getByRole('button', { name: label.label, exact: true })
-        if (label.label === pluginsEntry) await button.focus()
-        else {
-          await button.click()
-          expect(await button.getAttribute('aria-current'), label.label).toBe('true')
-        }
+        await button.click()
+        expect(await button.getAttribute('aria-current'), label.label).toBe('true')
         const reachable = await button.evaluate((node) => {
           const nav = node.closest('nav')!.getBoundingClientRect()
           const text = document.createRange()
@@ -126,11 +122,6 @@ it('shows complete English settings navigation across sidebar and narrow layouts
       await navigation.getByRole('button', { name: 'Remote connection', exact: true }).click()
     }
   }
-  await navigation.getByRole('button', { name: pluginsEntry, exact: true }).click()
-  await expect.poll(() => dialog.count()).toBe(0)
-  const plugins = page.getByRole('navigation', { includeHidden: true })
-    .getByRole('button', { name: 'Plugins', exact: true, includeHidden: true })
-  await expect.poll(() => plugins.getAttribute('aria-current')).toBe('page')
 })
 
 it('stacks font fields at narrow widths while keeping font-size controls on the right', async () => {
@@ -149,7 +140,7 @@ it('stacks font fields at narrow widths while keeping font-size controls on the 
       await openSettings(page, 'zh')
       const dialog = page.getByRole('dialog', { name: '设置', exact: true })
       const expander = dialog.getByRole('button', { name: '更多字体设置', exact: true })
-      expect(await fontEndSeparators(expander)).toBe(1)
+      expect(await fontEndSeparators(expander)).toBe(0)
       await expander.click()
       await page.evaluate((platform) => {
         document.documentElement.toggleAttribute('data-windows-titlebar', platform === 'win32')
@@ -179,7 +170,7 @@ it('stacks font fields at narrow widths while keeping font-size controls on the 
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
       }
 
-      expect(await fontEndSeparators(expander)).toBe(1)
+      expect(await fontEndSeparators(expander)).toBe(0)
       const field = dialog.getByRole('textbox', { name: '正文字体', exact: true })
       await field.fill('Uncommitted font draft')
       const original = await field.elementHandle()

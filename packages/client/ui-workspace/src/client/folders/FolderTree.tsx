@@ -7,12 +7,12 @@
  * the Host answers, every method is an identity, so the tree renders exactly
  * as the official browser.
  */
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import type { CSSProperties, Dispatch, DragEvent, HTMLAttributes, ReactNode, SetStateAction } from 'react'
 import clsx from 'clsx'
 import {
   IconFolderCloseRegular, IconFolderOpenRegular, IconNewChatOutlineRegular, IconTriangleRightFillRegular, Tooltip,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceBrowserProps } from '../contract/slots.ts'
@@ -54,7 +54,7 @@ export interface RowDropTarget {
 
 /** SessionTree facts the folder layer reads and the setters it drives. */
 interface FolderTreeOptions extends Pick<
-  WorkspaceBrowserProps, 'renderFactorySlot' | 'useContextMenu' | 'useContextMenuTarget' | 'useWorkspaceAccess' | 't'
+  WorkspaceBrowserProps, 'renderFactorySlot' | 'useContextMenu' | 'useContextMenuOpener' | 'useWorkspaceAccess' | 't'
 > {
   input: FolderTreeInput | undefined
   /** Workspaces with the browser-projected complete Session order. */
@@ -100,8 +100,6 @@ export interface FolderTree {
   headerDrop(group: GroupNode): RowDropTarget | undefined
   /** Apply a between-rows drop that involves a folder member; false leaves the drop to the official order. */
   commitDrop(group: GroupNode, order: readonly SessionId[], drag: SessionDrag, over: NonNullable<SessionDrag['over']>): boolean
-  /** The Workspace row's New session opens outside every folder: drop a pending folder New session. */
-  leaveDraft(): void
 }
 
 /** Rows within the watermark, and how many it hides; a blank New session row always shows and is not counted. */
@@ -270,6 +268,14 @@ export function useFolderTree(options: FolderTreeOptions): FolderTree {
 
   const sameAccount = (group: GroupNode): boolean => active && drag !== null && drag.accountKey === group.key
 
+  const toggleFolder = useCallback((folderId: string, expanded: boolean): void => {
+    if (expanded && marks[folderId] !== undefined) {
+      setMarks(({ [folderId]: _dropped, ...rest }) => rest)
+      settleMotion()
+    }
+    share?.setCollapsed(folderId, expanded)
+  }, [marks, settleMotion, share])
+
   const renderSection = (
     group: GroupNode, depth: number, section: FolderSection, renderRow: (node: SessionNode) => ReactNode,
   ): ReactNode => {
@@ -294,18 +300,12 @@ export function useFolderTree(options: FolderTreeOptions): FolderTree {
           expanded={expanded}
           active={current !== undefined && section.rows.some(row => row.id === current)}
           drop={drop}
-          onToggle={() => {
-            if (expanded && marks[folder.id] !== undefined) {
-              setMarks(({ [folder.id]: _dropped, ...rest }) => rest)
-              settleMotion()
-            }
-            share?.setCollapsed(folder.id, expanded)
-          }}
-          onCreate={() => { share?.startSession(section.workspaceId, folder.id) }}
+          onToggle={toggleFolder}
+          onCreate={share?.startSession}
           createLabel={options.t('actions.newSession')}
           renderFactorySlot={options.renderFactorySlot}
           useContextMenu={options.useContextMenu}
-          useContextMenuTarget={options.useContextMenuTarget}
+          useContextMenuOpener={options.useContextMenuOpener}
           useWorkspaceAccess={options.useWorkspaceAccess}
           t={share?.t}
         />
@@ -380,7 +380,6 @@ export function useFolderTree(options: FolderTreeOptions): FolderTree {
       setSessionOrder(group.key, next)
       return true
     },
-    leaveDraft: () => { share?.clearDraft() },
   }
 }
 
@@ -391,17 +390,17 @@ export function useFolderTree(options: FolderTreeOptions): FolderTree {
  */
 function FolderRow({
   folder, workspaceId, expanded, active, drop, onToggle, onCreate, createLabel,
-  renderFactorySlot, useContextMenu, useContextMenuTarget, useWorkspaceAccess, t,
-}: Pick<WorkspaceBrowserProps, 'renderFactorySlot' | 'useContextMenu' | 'useContextMenuTarget' | 'useWorkspaceAccess'> & {
+  renderFactorySlot, useContextMenu, useContextMenuOpener, useWorkspaceAccess, t,
+}: Pick<WorkspaceBrowserProps, 'renderFactorySlot' | 'useContextMenu' | 'useContextMenuOpener' | 'useWorkspaceAccess'> & {
   folder: WorkspaceFolder
   workspaceId: WorkspaceId
   expanded: boolean
   /** The folder holds the selected Session. */
   active: boolean
   drop: RowDropTarget | undefined
-  onToggle: () => void
+  onToggle: (folderId: string, expanded: boolean) => void
   /** Start a New session inside this folder. */
-  onCreate: () => void
+  onCreate: FolderBrowserShare['startSession'] | undefined
   /** The New session button's tooltip, the Workspace row's own copy. */
   createLabel: string
   t: FolderTranslate | undefined
@@ -412,7 +411,8 @@ function FolderRow({
     kind: 'workspaceFolder' as const,
     value: { folderId: folder.id, workspacePath: folder.workspacePath, name: folder.name },
   }
-  const menuOpen = useContextMenuTarget(open => open?.kind === 'workspaceFolder' && open.value.folderId === folder.id)
+  const menuOpener = useId()
+  const menuOpen = useContextMenuOpener(opener => opener === menuOpener)
   return (
     <div
       className={clsx(rowCss.projectRow, menuOpen && rowCss.menuOpen, drop?.className)}
@@ -420,13 +420,13 @@ function FolderRow({
       role="treeitem"
       aria-expanded={expanded}
       aria-description={t?.('folder.aria')}
-      onClick={onToggle}
+      onClick={() => { onToggle(folder.id, expanded) }}
       {...getTriggerProps(target, { onKeyDown: (event) => {
         if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return
         if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
         event.preventDefault()
-        onToggle()
-      } })}
+        onToggle(folder.id, expanded)
+      } }, menuOpener)}
       {...drop?.handlers}
     >
       <span className={clsx(rowCss.slot, rowCss.folder, active && rowCss.folderActive)}>
@@ -442,15 +442,16 @@ function FolderRow({
         {renderFactorySlot('contextMenu.button', {
           target,
           label: t === undefined ? folder.name : t('folder.actions.aria', { name: folder.name }),
-          className: rowCss.iconButton,
+          size: 'row',
+          opener: menuOpener,
         })}
-        {canCreate && t !== undefined && (
+        {canCreate && onCreate !== undefined && t !== undefined && (
           <Tooltip label={createLabel} side="bottom" align="end" delayMs={500} portal>
             <button
               type="button"
               className={rowCss.iconButton}
               aria-label={t('folder.newSession.aria', { name: folder.name })}
-              onClick={(event) => { event.stopPropagation(); onCreate() }}
+              onClick={(event) => { event.stopPropagation(); onCreate(workspaceId, folder.id) }}
             >
               <IconNewChatOutlineRegular size={14} />
             </button>

@@ -3,10 +3,10 @@
  * controlled Office service: model-visible content, canonical values, argument rules, output-path refusals, render
  * bounds, read authority, Office service failures, cancellation, PTC dispatch, and disposal.
  */
-import { executeModelToolFixture, executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
-import * as PtcToolExecutor from '@deepseek-ai/dsh-tool-executor-ptc'
-import { provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { executeModelToolFixture, executeDefinitionFixture, executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import * as PtcToolRegistry from '@deepseek-ai/dsh-tool-registry-ptc'
+import { createUnpublishedSession, MemorySessionDataService, provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -20,11 +20,13 @@ import { LlmAdapter, LlmRuntime, type ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmModelInfo, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { RUN_CODE_NAME, defineTool } from '@deepseek-ai/dsh-tools'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import LocalAttachmentStore from '@deepseek-ai/dsh-attachment-local'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import OfficeKit, { OfficeKitError, type OfficeKitErrorCode, type OfficeImagesRequest, type OfficeImagesResult, type OfficeKitSource } from '@deepseek-ai/dsh-office-kit'
-import { SESSION_FORMAT_VERSION, Session, type SessionId } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION, type SessionHeader, type SessionId } from '@deepseek-ai/dsh-session'
+import type { Session } from '@deepseek-ai/dsh-session-store'
 import { SubagentError } from '@deepseek-ai/dsh-subagent'
 import * as ToolDocument from '../src/index.ts'
 import { renderImagesContent } from '../src/content.ts'
@@ -143,10 +145,11 @@ async function setup(options: SetupOptions = {}) {
   const ctx = new Context()
   onTestFinished(async () => { await ctx.fiber.dispose() })
   provideWorkingDirectoryFixture(ctx, dir)
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin(options.ptc === true ? PtcToolExecutor : NativeToolExecutor)
+  await ctx.plugin(options.ptc === true ? PtcToolRegistry : NativeToolRegistry)
   if (options.ptc === true) await ctx.plugin(FakeRuntime)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(LocalFileSystem, { cwd: dir })
@@ -164,36 +167,40 @@ async function setup(options: SetupOptions = {}) {
 }
 
 let sessions = 0
-function agentOn(model: string | undefined, options: { provider?: string; model?: string } = {}) {
+type AgentRoute = { provider?: string; model?: string }
+
+async function agentOn(
+  ctx: Context, model: string | undefined, options: AgentRoute = {},
+): Promise<{ options: AgentRoute; session: Session }> {
   const id = brandString<SessionId>(`office-session-${++sessions}`)
-  const session = Session.create(id, [], { version: SESSION_FORMAT_VERSION, id, createdAt: 0, cwd: dir, isSeeded: false })
+  const header: SessionHeader = { version: SESSION_FORMAT_VERSION, id, createdAt: 0, cwd: dir, isSeeded: false }
+  const session = await createUnpublishedSession(ctx, { id, seed: [], header })
   vi.spyOn(session, 'requestHeader').mockReturnValue(model === undefined ? undefined : { config: { provider: 'visual', model } })
   return { options, session }
 }
 
 let calls = 0
 async function loadOffice(ctx: Context, agent: object): Promise<void> {
-  const dispose = ctx.tools.register(defineTool({
+  const skill = defineTool({
     name: 'skill', description: 'Fixture skill', parameters: { name: { type: 'string', required: true } },
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
     execute: async () => 'Office instructions',
-  }))
+  })
+  const dispose = ctx.tools.register(skill)
   try {
-    await executeToolFixture(ctx, { signal, name: 'skill', callId: brandString<ToolCallId>(`skill-${++calls}`), arguments: { name: 'office' }, agent: agent as never })
+    // Run the definition itself: under a PTC root, `skill` is a program binding rather than a root entry.
+    await executeDefinitionFixture(ctx, skill, { signal, name: 'skill', callId: brandString<ToolCallId>(`skill-${++calls}`), arguments: { name: 'office' }, agent: agent as never })
   } finally { dispose() }
 }
 
-async function office(ctx: Context, args: Record<string, unknown>, agent: object | null = agentOn('vision'), callSignal = signal) {
+async function office(ctx: Context, args: Record<string, unknown>, agent?: object | null, callSignal = signal) {
   const { operation, ...parameters } = args
+  agent ??= await agentOn(ctx, 'vision')
   if (agent !== null) await loadOffice(ctx, agent)
-  const toolSet = agent === null ? undefined : await ctx.tools.resolve({ agent: agent as never,
-    modelSelection: { provider: 'visual', model: 'vision' }, signal: callSignal })
-  try {
-    return await executeToolFixture(ctx, {
-      signal: callSignal, callId: brandString<ToolCallId>(`office-${++calls}`), name: `document_${String(operation)}`, arguments: parameters,
-      ...agent === null ? {} : { agent: agent as never }, ...toolSet === undefined ? {} : { toolSet },
-    })
-  } finally { toolSet?.dispose() }
+  return await executeToolFixture(ctx, {
+    signal: callSignal, callId: brandString<ToolCallId>(`office-${++calls}`), name: `document_${String(operation)}`, arguments: parameters,
+    ...agent === null ? {} : { agent: agent as never, toolStep: ToolStep.capture(ctx.tools, agent as never) },
+  })
 }
 
 function text(result: { content: readonly { type: string; text?: string }[] }): string {
@@ -214,7 +221,7 @@ const officeToolError = (code: string) => ({ name: 'OfficeToolError', code })
 describe('office schema', () => {
   it('declares the model-facing description and parameters', async () => {
     const { ctx } = await setup()
-    const schemas = ctx.tools.schemas()
+    const schemas = ctx.tools.getAll()
     expect(schemas.map(schema => schema.name)).toEqual(['document_render', 'document_convert', 'document_recalculate'])
     expect(schemas.map(schema => Object.keys(schema.parameters.properties ?? {}))).toEqual([
       ['input', 'pages', 'sheet', 'range', 'dpi', 'renderer'], ['input', 'format', 'sheet'], ['input', 'format'],
@@ -225,12 +232,12 @@ describe('office schema', () => {
       description: 'Rendering backend; omit to use the first available for this file type. poppler renders pdf only.' } } })
     expect(schemas[1]?.parameters).toMatchObject({ properties: { format: { enum: ['pdf', 'docx', 'odt', 'txt', 'xlsx', 'ods', 'csv', 'pptx', 'odp'] } } })
     expect(schemas[2]?.parameters).toMatchObject({ properties: { format: { enum: ['xlsx', 'ods'] } } })
-    const outputs = ctx.tools.definitions().map(definition => definition.output.schema)
+    const outputs = ctx.tools.getAll().map(definition => definition.output.schema)
     expect(outputs[0]).toMatchObject({ properties: { images: { items: { properties: { mediaType: { enum: ['image/png', 'image/jpeg', 'image/webp'] } } } },
       renderer: { type: 'string', enum: ['libreoffice', 'poppler'] } }, required: expect.arrayContaining(['renderer']) as string[] })
     expect(outputs[1]).toMatchObject({ properties: { format: { enum: ['pdf', 'docx', 'odt', 'txt', 'xlsx', 'ods', 'csv', 'pptx', 'odp'] } } })
     expect(outputs[2]).toMatchObject({ properties: { format: { enum: ['xlsx', 'ods'] } } })
-    for (const definition of ctx.tools.definitions()) {
+    for (const definition of ctx.tools.getAll()) {
       expect(definition.output.schema).toMatchObject({ type: 'object', properties: { operation: { const: definition.name.replace('document_', '') } } })
       expect(definition.output.schema).not.toHaveProperty('oneOf')
     }
@@ -238,9 +245,9 @@ describe('office schema', () => {
 
   it('removes the tool when its plugin fiber is disposed', async () => {
     const { ctx, fiber } = await setup()
-    expect(ctx.tools.definitions()).toHaveLength(3)
+    expect(ctx.tools.getAll()).toHaveLength(3)
     await fiber.dispose()
-    expect(ctx.tools.definitions()).toHaveLength(0)
+    expect(ctx.tools.getAll()).toHaveLength(0)
   })
 
   it.each([
@@ -322,7 +329,7 @@ describe('render', () => {
   ])('refuses %s before rendering', async (_label, options, message, info) => {
     const { model, ...setupOptions } = { model: 'vision' as string | undefined, ...options }
     const { ctx, kit } = await setup(setupOptions)
-    const result = await office(ctx, { operation: 'render', input: 'deck.pptx' }, agentOn(model))
+    const result = await office(ctx, { operation: 'render', input: 'deck.pptx' }, await agentOn(ctx, model))
     expect(result.isError).toBe(true)
     expect(text(result)).toContain(message)
     expect(errorInfo(result)).toEqual(info)
@@ -331,8 +338,8 @@ describe('render', () => {
 
   it('falls back to the agent route when the Session has no request header', async () => {
     const { ctx, kit } = await setup()
-    expect((await office(ctx, { operation: 'render', input: 'deck.pptx' }, agentOn(undefined, { provider: 'visual', model: 'vision' }))).isError).toBe(false)
-    const refused = await office(ctx, { operation: 'render', input: 'deck.pptx' }, agentOn(undefined, { provider: 'visual', model: 'text' }))
+    expect((await office(ctx, { operation: 'render', input: 'deck.pptx' }, await agentOn(ctx, undefined, { provider: 'visual', model: 'vision' }))).isError).toBe(false)
+    const refused = await office(ctx, { operation: 'render', input: 'deck.pptx' }, await agentOn(ctx, undefined, { provider: 'visual', model: 'text' }))
     expect(text(refused)).toBe(`Error: cannot render "${join(dir, 'deck.pptx')}": model "text" does not accept images`)
     expect(errorInfo(refused)).toEqual(noImages)
     expect(kit.renderImages).toHaveBeenCalledOnce()
@@ -343,7 +350,7 @@ describe('render', () => {
     ['an agent route without a model', { provider: 'visual' }],
   ] as const)('refuses %s as an unresolved route', async (_label, route) => {
     const { ctx, kit } = await setup()
-    const result = await office(ctx, { operation: 'render', input: 'deck.pptx' }, agentOn(undefined, route))
+    const result = await office(ctx, { operation: 'render', input: 'deck.pptx' }, await agentOn(ctx, undefined, route))
     expect(text(result)).toBe(`Error: cannot render "${join(dir, 'deck.pptx')}": the current model route could not be resolved`)
     expect(errorInfo(result)).toEqual(contextUnavailable)
     expect(kit.renderImages).not.toHaveBeenCalled()
@@ -463,7 +470,7 @@ describe('Office service failures', () => {
 
   it('stays registered without the Office service, fails each call as unavailable, and uses the service once it is provided', async () => {
     const { ctx, kit } = await setup({ kit: false })
-    expect(ctx.tools.schemas().map(tool => tool.name)).toEqual(['document_render', 'document_convert', 'document_recalculate'])
+    expect(ctx.tools.getAll().map(tool => tool.name)).toEqual(['document_render', 'document_convert', 'document_recalculate'])
     for (const [args, verb] of [
       [{ operation: 'render', input: 'deck.pptx' }, 'render'],
       [{ operation: 'convert', input: 'deck.pptx', format: 'pdf' }, 'convert'],
@@ -475,7 +482,7 @@ describe('Office service failures', () => {
       expect(errorInfo(result)).toEqual(officeToolError('OFFICE_UNAVAILABLE'))
     }
     const definition = ctx.tools.get('document_render')!
-    const call = { signal, callId: brandString<ToolCallId>('missing-service'), name: 'document_render', agent: agentOn('vision'), deferContext: vi.fn(), concludeTurn: vi.fn() }
+    const call = { signal, callId: brandString<ToolCallId>('missing-service'), name: 'document_render', agent: await agentOn(ctx, 'vision'), deferContext: vi.fn(), concludeTurn: vi.fn() }
     await expect(definition.execute({ input: 'deck.pptx' }, call as never)).rejects.toMatchObject({
       ...officeToolError('OFFICE_UNAVAILABLE'),
       cause: expect.objectContaining({ name: 'OfficeKitError', code: 'unavailable', message: 'The document converter is unavailable.' }) as Error,
@@ -532,7 +539,7 @@ describe('Office service failures', () => {
     const result = await office(ctx, { operation: 'convert', input: 'deck.pptx', format: 'pdf' })
     expect(errorInfo(result)).toEqual(officeToolError(toolCode))
     kit.convertTo.mockRejectedValueOnce(cause)
-    const call = { signal, callId: brandString<ToolCallId>(`cause-${code}`), name: 'document_convert', agent: agentOn('vision'), deferContext: vi.fn(), concludeTurn: vi.fn() }
+    const call = { signal, callId: brandString<ToolCallId>(`cause-${code}`), name: 'document_convert', agent: await agentOn(ctx, 'vision'), deferContext: vi.fn(), concludeTurn: vi.fn() }
     await expect(definition.execute({ input: 'deck.pptx', format: 'pdf' }, call as never)).rejects.toMatchObject({ cause })
   })
 
@@ -595,7 +602,7 @@ describe('Office service failures', () => {
       callSignal?.throwIfAborted()
       throw new Error('unreachable')
     })
-    const result = await office(ctx, { operation, input, ...operation === 'render' ? {} : { format: operation === 'convert' ? 'pdf' : 'xlsx' } }, agentOn('vision'), controller.signal)
+    const result = await office(ctx, { operation, input, ...operation === 'render' ? {} : { format: operation === 'convert' ? 'pdf' : 'xlsx' } }, await agentOn(ctx, 'vision'), controller.signal)
     expect(result.isError).toBe(true)
     expect(kit[method].mock.calls[0]![1]?.aborted).toBe(true)
   })
@@ -731,7 +738,7 @@ describe('arguments and paths', () => {
   it('refuses a cached result once content reads are denied while metadata stays readable', async () => {
     const { ctx } = await setup({ kit: false })
     await ctx.plugin(OfficeKit, { outputDirectory: join(home, 'office-outputs') })
-    const agent = agentOn('vision')
+    const agent = await agentOn(ctx, 'vision')
     const args = { operation: 'convert', input: 'deck.pptx', format: 'pdf' }
     expect((await office(ctx, args, agent)).isError).toBe(false)
     const denied = Object.assign(new Error('permission denied'), { code: 'FS_PERMISSION_DENIED' })
@@ -762,13 +769,12 @@ describe('PTC dispatch', () => {
       await request.bindings[0]!.functions.document_render!({ input: 'deck.pptx' })
       return { output: [] }
     }
-    const agent = { ...agentOn('vision'), ctx }
+    const agent = { ...await agentOn(ctx, 'vision'), ctx }
     await loadOffice(ctx, agent)
-    const toolSet = await ctx.tools.resolve({ agent: agent as never, modelSelection: { provider: 'visual', model: 'vision' }, signal })
-    onTestFinished(() => { toolSet.dispose() })
+    const toolStep = ToolStep.capture(ctx.tools, agent as never)
     const run = (args: Record<string, unknown>) => executeModelToolFixture(ctx, {
       signal, callId: brandString<ToolCallId>(`run-${++calls}`), name: RUN_CODE_NAME, arguments: args, agent: agent as never,
-      toolSet,
+      toolStep,
     })
     const result = await run({ code: 'await tools.document_render({ input: "deck.pptx" })', description: 'Render' })
     expect(result.isError).toBe(false)
@@ -796,8 +802,8 @@ describe('output lifetime', () => {
   it('keeps a subagent conversion until the root Session of its tree is disposed', async () => {
     const { ctx } = await setup({ kit: false })
     await ctx.plugin(OfficeKit, { outputDirectory: join(home, 'office-outputs') })
-    const root = agentOn('vision')
-    const child = agentOn('vision')
+    const root = await agentOn(ctx, 'vision')
+    const child = await agentOn(ctx, 'vision')
     ctx.provide('subagents', { rootOf: (agent: object) => agent === child ? root : agent } as never)
     const converted = await office(ctx, { operation: 'convert', input: 'deck.pptx', format: 'pdf' }, child)
     if (converted.isError) throw new Error(text(converted))
@@ -815,7 +821,7 @@ describe('output lifetime', () => {
   it('gives a conversion to the calling Session when its tree root is no longer live', async () => {
     const { ctx } = await setup({ kit: false })
     await ctx.plugin(OfficeKit, { outputDirectory: join(home, 'office-outputs') })
-    const child = agentOn('vision')
+    const child = await agentOn(ctx, 'vision')
     ctx.provide('subagents', { rootOf: () => { throw new SubagentError('agent has no active runtime owner', 'UNAUTHORIZED') } } as never)
     const converted = await office(ctx, { operation: 'convert', input: 'deck.pptx', format: 'pdf' }, child)
     if (converted.isError) throw new Error(text(converted))

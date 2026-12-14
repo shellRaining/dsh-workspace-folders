@@ -1,6 +1,6 @@
 /** Folder create, rename, and delete dialogs, keyed by their captured request. */
-import { useRef, useState, useSyncExternalStore } from 'react'
-import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useCallback, useRef, useState, useSyncExternalStore } from 'react'
+import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { FOLDER_NAME_MAX_LENGTH, type WorkspaceFolder } from '../../folders/types.ts'
 import { FolderCallError, foldersOf, type FolderBrowserShare, type FolderDialogRequest } from './service.ts'
 import css from '../rows/WorkspaceBrowser.module.css'
@@ -50,10 +50,10 @@ function NameFolder({ request, share }: {
     .some(folder => folder.name === name && (!renaming || folder.id !== request.folder.id))
   const tooLong = name.length > FOLDER_NAME_MAX_LENGTH
   const blocked = pending || name === '' || duplicate || tooLong || (renaming && name === request.folder.name)
-  const close = (): void => {
+  const close = useCallback((): void => {
     if (!pending) share.settleDialog()
-  }
-  const confirm = (): void => {
+  }, [pending, share])
+  const confirm = useCallback((): void => {
     if (blocked) return
     setPending(true)
     setError(null)
@@ -67,7 +67,7 @@ function NameFolder({ request, share }: {
       setPending(false)
       setError(failureText(share, reason, name))
     })
-  }
+  }, [blocked, name, renaming, request, share])
   return (
     <Modal
       open
@@ -113,10 +113,10 @@ function DeleteFolder({ folder, share }: { folder: WorkspaceFolder; share: Folde
   const { t } = share
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const close = (): void => {
+  const close = useCallback((): void => {
     if (!pending) share.settleDialog()
-  }
-  const confirm = (): void => {
+  }, [pending, share])
+  const confirm = useCallback((): void => {
     if (pending) return
     setPending(true)
     setError(null)
@@ -127,7 +127,7 @@ function DeleteFolder({ folder, share }: { folder: WorkspaceFolder; share: Folde
       setPending(false)
       setError(failureText(share, reason, folder.name))
     })
-  }
+  }, [folder, pending, share])
   return (
     <Modal
       open

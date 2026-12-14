@@ -13,6 +13,7 @@ import QQBot, {
   Config,
   DELETE_WINDOW_MS,
   deleteSentPart,
+  INVALID_EVENT_ID_CODE,
   messageKindOf,
   sendMessagePayload,
   type QQConfig,
@@ -132,6 +133,35 @@ describe('sendMessagePayload — passive replies', () => {
     expect(calls[0]!.data).toEqual({ msg_type: 0, content: 'pressed', event_id: 'INTERACTION_CREATE:abc' })
   })
 
+  it('adds the interaction prefix to a click id the gateway reported bare', async () => {
+    // `d.id` of the `INTERACTION_CREATE` frame is a bare uuid and `PUT /interactions/{id}` takes it verbatim, but the
+    // message body refusing it with 40034025 is what a click looked like as a dead button.
+    const { bot, calls } = await mount()
+    const click = clickReferrer('1b13d569-4610-4ab9-bc51-feecc5def6d4')
+    await sendMessagePayload(bot, { msg_type: 0, content: 'pressed' }, { ...group, referrer: click }, context())
+    expect(calls[0]!.data).toEqual({
+      msg_type: 0,
+      content: 'pressed',
+      event_id: 'INTERACTION_CREATE:1b13d569-4610-4ab9-bc51-feecc5def6d4',
+    })
+  })
+
+  it('falls back to one active send when the platform refuses the event id', async () => {
+    const { bot, calls } = await mount((_call, index) => index === 0
+      ? { status: 400, body: { code: INVALID_EVENT_ID_CODE, message: '请求参数event_id无效' } }
+      : { body: { id: 'ROBOT1.0_after_fallback' } })
+    const part = await sendMessagePayload(bot, { msg_type: 0, content: 'pressed' }, {
+      ...group,
+      referrer: clickReferrer('bare-id'),
+    }, context())
+    // The refusal published nothing, so the reply without the passive field cannot duplicate it.
+    expect(calls.map(call => call.data)).toEqual([
+      { msg_type: 0, content: 'pressed', event_id: 'INTERACTION_CREATE:bare-id' },
+      { msg_type: 0, content: 'pressed' },
+    ])
+    expect(part.id).toBe('ROBOT1.0_after_fallback')
+  })
+
   it('strips passive fields a payload must not carry and re-fills them', async () => {
     const { bot, calls } = await mount()
     const payload = { msg_type: 0, content: 'x', msg_id: 'STALE', msg_seq: 99, event_id: 'STALE' }
@@ -162,6 +192,29 @@ describe('sendMessagePayload — passive replies', () => {
     expect(calls[0]!.data).toEqual({ msg_type: 0, content: 'x' })
   })
 
+  it('names the spent window behind a refused active message', async () => {
+    // 40034105 reads like a permission the chat was thought to grant; what the operator needs is why the reply could
+    // not answer the inbound event it belongs to.
+    const { bot } = await mount(() => ({ status: 400, body: { code: 40034105, message: '主动消息失败, 无权限' } }))
+    const stale = referrer({ receivedAt: Date.now() - 6 * 60 * 1000 })
+    const error = await sendMessagePayload(bot, { msg_type: 0, content: 'late' }, { ...group, referrer: stale }, context())
+      .catch(error => error)
+    expect(error).toBeInstanceOf(PlatformError)
+    expect(error.kind).toBe('permission')
+    expect(error.published).toBe('no')
+    expect(error.code).toBe(40034105)
+    expect(error.message).toContain('the five-minute / five-reply window of the event being answered is spent')
+    expect(error.message).toContain('this chat does not allow active messages')
+  })
+
+  it('names the absent inbound event behind a refused active send', async () => {
+    const { bot } = await mount(() => ({ status: 400, body: { code: 40034105, message: '主动消息失败, 无权限' } }))
+    const error = await sendMessagePayload(bot, { msg_type: 0, content: 'notice' }, group, context())
+      .catch(error => error)
+    expect(error.message).toContain('this reply answers no inbound event')
+    expect(error.message).toContain('this chat does not allow active messages')
+  })
+
   it('ignores a referrer of another chat', async () => {
     const { bot, calls } = await mount()
     await sendMessagePayload(bot, { msg_type: 0, content: 'x' }, { ...direct, referrer: referrer() }, context())
@@ -170,9 +223,9 @@ describe('sendMessagePayload — passive replies', () => {
 
   it('posts C2C and media bodies on their own routes', async () => {
     const { bot, calls } = await mount()
-    await sendMessagePayload(bot, { msg_type: 7, content: ' ', media: { file_info: 'K' } }, direct, context())
+    await sendMessagePayload(bot, { msg_type: 7, media: { file_info: 'K' } }, direct, context())
     expect(calls[0]!.url).toBe(`https://api.sgroup.qq.com/v2/users/DD8246C68EC19CAF8D2AA76941180EA4/messages`)
-    expect(calls[0]!.data).toEqual({ msg_type: 7, content: ' ', media: { file_info: 'K' } })
+    expect(calls[0]!.data).toEqual({ msg_type: 7, media: { file_info: 'K' } })
     expect(messageKindOf(7)).toBe('media')
     expect(messageKindOf(0)).toBe('text')
     expect(messageKindOf(2)).toBe('markdown')

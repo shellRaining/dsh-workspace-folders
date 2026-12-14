@@ -16,7 +16,7 @@ root 作用域的 list `sidebar.panellist.actions`、`conversation.session.heade
 
 [ui-settings](../../packages/client/ui-settings/README.zh.md#filling-the-settings-slots) 记录设置页面与导航图标扩展点。
 
-[ui-session-panel](../../packages/client/ui-session-panel/README.zh.md#contribute-a-section) 记录会话面板的分栏、标题控件、行与开关角标扩展位置。
+[ui-session-panel](../../packages/client/ui-session-panel/README.zh.md#contribute-a-section) 记录会话面板的活动图标、分栏、标题控件与行扩展位置。
 
 通用设置声明 root 作用域的列表 `settings.general.group`；每个分组条目拥有其设置行子列表的声明。设置底座声明六个内置分组设置行 key，并以 `SettingsGeneralGroupItemSlot` 导出它们的联合类型；自定义分组通过声明合并把确切的 `settings.general.group.<id>.item` key 加入 `SlotMap`。默认「常规」分组拥有兼容的 `settings.general.item` 名称。[ui-settings-general](../../packages/client/ui-settings-general/README.zh.md#the-general-section) 记录分组标题、排序、共享卡片及注册示例。
 
@@ -34,7 +34,7 @@ root 作用域的 list `sidebar.panellist.actions`、`conversation.session.heade
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
-import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 
 type HeaderActionProps = PropsRuntime<'conversation.session.header.actions'>
 
@@ -72,13 +72,29 @@ Slot 声明固定两个相互独立的维度。
 
 对于 `single`、`list`、`keyed` 和 `hoc` cell，`priority` 是遮蔽优先级；对于 `chain`，它是选举顺序。数值越小越先运行或渲染。普通增量贡献应选用新的 list 或 hoc `id`，或 keyed `key`；复用已有 cell 表示有意替换其展示。
 
+<a id="slot-style-ownership"></a>
+
+### 当前位置渲染的内容由哪个包提供？
+
+`data-slot` 标记位置；`data-plugin` 标出内容由哪个包提供，与该包的 CSS 设置无关。对于[隔离样式](../../packages/client/ui-renderer/README.zh.md#package-style-isolation)，不同包名会截断外层包的作用域；里面再次出现同名包的根时，该包的样式可重新生效。提供方未知或框架显示错误时，使用 `data-plugin=""`。共享出口不带 `data-plugin`，不影响外层作用域。
+
+| 位置 | 哪个已有元素 | `data-plugin` 写谁的包名？ |
+|---|---|---|
+| `root`、`single`、`keyed` | `[data-slot]` | 胜出的注册项；`single` 或 `keyed` 渲染后备内容时写调用方。匹配项全部失败则显示框架错误。`root` 从未注册属于装配错误。 |
+| `chain` | `[data-slot]`；使用 `overlay` 时，后备内容另有 `[data-chain-overlay-fallback]` | 选中的注册项；无匹配或指定 `fallbackOnly` 时写调用方。后备元素始终标记其内容的提供方，即使暂时隐藏也一样。 |
+| `list`，包括指定 `only` 时 | 胜出项用 `[data-slot-item]`；后备内容用 `[data-slot]` | 每行写该行胜出注册项的包名。只要有行，出口就不写 `data-plugin`，即使只有一行。没有匹配的 `id` 时，出口标记调用方；某个 `id` 的注册全部失败时，在出口直属的错误元素上写 `data-plugin=""`。 |
+| `hoc` | `[data-slot]`；各层转发子内容处的 `[data-slot-children]` | 最外面的适用层；没有适用层则写调用方。每个 `children` 出口标记**里面这份内容**的提供方：有下一层就是下一层，到了最内层就是最初的调用方。 |
+| Component Factory | `[data-slot-factory]`；已挂载的局部替换用 `[data-slot-factory-children]` | 本体由定义方提供，局部替换由调用方提供。默认局部组件没有独立的根。缺少定义时直接返回调用方的后备内容，没有 Factory 根。 |
+
+这些属性不增加 DOM 元素，也不赋予额外的渲染权限。
+
 <a id="list-item-roots"></a>
 
 ### list 行根
 
 `list` 出口（`[data-slot="key"]`）为每个选中 `id` 的胜出注册项渲染一个直接子元素 `[data-slot-item]`，用 `only` 只选一个 `id` 时也一样。该属性的值为空，不标识注册项或渲染实例。出口和行根默认都用 `div`；list 声明 `inline: true` 时都用 `span`。两者都使用 `display: contents`，自身没有布局盒。
 
-胜出组件返回 `null` 时会留下一个空行根。文本和 React Fragment 在本地渲染的所有节点都在同一个行根内；通过 Portal 渲染的内容仍在目标容器内。行根数量并不代表可见控件数。list 没有注册项或 `only` 未匹配任何 `id` 时，owner 的 `fallback` 直接渲染在出口内（省略时不渲染内容）。若匹配的 `id` 下所有注册项都已渲染失败，`[data-slot-error="key"]` 占位元素会取代行根，成为出口的直接子元素。
+胜出组件返回 `null` 时会留下一个空行根。文本和 React Fragment 在本地渲染的所有节点都在同一个行根内；通过 Portal 渲染的内容仍在目标容器内。行根数量并不代表可见控件数。list 没有注册项或 `only` 未匹配任何 `id` 时，owner 的 `fallback` 直接渲染在出口内（省略时不渲染内容）。若匹配的 `id` 下所有注册项都已渲染失败，`[data-slot-error="key"]` 占位元素会取代行根，成为出口的直接子元素。只要同一注册项仍被选中，重排兄弟行或切换 `only` 都不会重新挂载这一行及其控件，控件状态也会保留。
 
 <a id="hoc-layers"></a>
 
@@ -144,8 +160,10 @@ hoc entry 是以必填 `id` 和可选 `key` 寻址的一层。不带 `key` 的�
 | 所有 scope | `useWorkspaces`、`useWorkspaceAccess` | `ui-workspace` |
 | 所有 scope | `useRemoteAccess`（`global` 资源） | `api-remote-access` |
 | 所有作用域 | `usePanelInfo` | `ui-layout` |
+| 所有已挂载的作用域 | `useDocumentPortal`、`useDocumentViewport` | [ui-renderer](../../packages/client/ui-renderer/README.zh.md#use-this-package) |
 | 所有 scope | `useMediaQuery` | `ui-responsive` |
 | 所有 scope | `useMobile` | `ui-responsive` |
+| 所有 scope | `useTheme` | [ui-theme](../../packages/client/ui-theme/README.zh.md#use-this-package) |
 | `session` | `sessionId`、`useSession`、`useProjection`、`useAccess`（所绑定 Session 的答案） | `ui-session` |
 | `session-maybe` | 结果可选的 `sessionId`、`useSession`、`useProjection`、`useAccess` | `ui-session` |
 | `session` | `useConversation`、`useInput`、`inputActions` | `ui-conversation` |
@@ -153,7 +171,7 @@ hoc entry 是以必填 `id` 和可选 `key` 寻址的一层。不带 `key` 的�
 | `session` | `useChat` | `ui-chat` |
 | `session` | `useTrajectory` | `ui-trajectory` |
 
-`useMediaQuery(query)` 回答 CSS 媒体查询当前是否在页面窗口中匹配，结果变化时组件重新渲染；当结果决定渲染结构或行为时使用它，纯样式差异仍写在 CSS `@media` 规则中。`useMobile()` 回答页面是否运行在手机或平板上，在页面生命周期内固定不变；它只用于自动聚焦和软键盘行为，布局按宽度媒体查询选择。组件读取其中任一 prop 的插件要 inject `uiResponsive` 服务，这样它会在两个 props 都存在之后启动，并随它们一起卸载。
+`useMediaQuery(query)` 回答 CSS 媒体查询当前是否在页面窗口中匹配，结果变化时组件重新渲染；当结果决定渲染结构或行为时使用它，纯样式差异仍写在 CSS `@media` 规则中。`useMobile()` 回答页面是否运行在手机或平板上，在页面生命周期内固定不变；它只用于自动聚焦和软键盘行为，布局按宽度媒体查询选择。组件读取其中任一 prop 的插件要 inject `uiResponsive` 服务，这样它会在两个 props 都存在之后启动，并随它们一起卸载。`useTheme(selector)` 从当前主题快照中选取值；组件读取它的插件要 inject `theme` 服务。
 
 Renderer 还会根据声明的 store 创建 `useStore`，并根据声明的 locale namespace 创建 `t`。这些是由注册项推导的 props，不属于全局标准 props。
 
@@ -186,7 +204,7 @@ root [AppFrame]
       │     ├─ conversation.session.header.actions
       │     ├─ conversation.session.header.utilities
       │     │  └─ id=session-panel [SessionPanelToggle]
-      │     │     └─ conversation.session.panel.indicator [list, inline]
+      │     │     └─ conversation.session.panel.activity.icon [keyed, inline]
       │     ├─ conversation.session.header.views.actions
       │     └─ conversation.session.header.corner
       └─ calls Factory: conversation.content
@@ -195,17 +213,24 @@ Factory: conversation.content [ConversationContent]
 ├─ conversation.session [ConversationSession / DefaultConversationViews]
 │  └─ conversation.view
 │     ├─ id=chat [ChatView]
-│     │  ├─ conversation.chat.text-interaction [list]
+│     │  ├─ conversation.chat.text-interaction [keyed]
+│     │  │  └─ key=quote [QuoteSelectionAction]
+│     │  │     └─ conversation.chat.selection-actions [list]
 │     │  ├─ conversation.chat.markdown.fence [hoc, keyed by fence language]
 │     │  ├─ conversation.chat.aside [SessionPanel]
 │     │  │  ├─ conversation.session.panel.section [list]
 │     │  │  │  └─ id=environment [EnvironmentSection]
 │     │  │  │     └─ conversation.session.panel.environment.row [list]
-│     │  │  └─ conversation.session.panel.section.actions [keyed]
+│     │  │  ├─ conversation.session.panel.section.actions [keyed]
+│     │  │  ├─ conversation.session.panel.activity.item.status [keyed, inline]
+│     │  │  ├─ conversation.session.panel.activity.item.details [keyed]
+│     │  │  ├─ conversation.session.panel.activity.item.content [keyed]
+│     │  │  └─ conversation.session.panel.activity.item.actions [keyed, inline]
 │     │  └─ conversation.chat.flow [ChatFlow]
 │     │     └─ conversation.chat.node [ChatNodeSeat dispatch]
 │     │        ├─ key=user [UserMessageNodeView]
 │     │        │  ├─ conversation.chat.user.before [chain]
+│     │        │  ├─ conversation.chat.user-actions [list]
 │     │        │  └─ calls Factory: conversation.chat.user.content
 │     │        ├─ key=steering [UserMessageNodeView]
 │     │        │  └─ calls Factory: conversation.chat.user.content

@@ -60,11 +60,11 @@ interface ForgeProvider {
    */
   readonly viewer?: ForgeViewerCapability
   /**
-   * Read one viewer list, most recently updated first. A query outside {@link ForgeProvider.viewer} resolves to an
-   * `unsupported` failure.
+   * Read the change requests of one viewer list that are in the query's state, in the query's order, of the query's
+   * author when it names one. A query outside {@link ForgeProvider.viewer} resolves to an `unsupported` failure.
    */
   listForViewer?(query: ForgeViewerQuery, signal: AbortSignal): Promise<ForgeViewerList | ForgeFailure>
-  /** Count the change requests in every list of {@link ForgeViewerCapability.filters} on one of its hosts. */
+  /** Count the open change requests in every list of {@link ForgeViewerCapability.filters} on one of its hosts. */
   countForViewer?(host: string, signal: AbortSignal): Promise<ReadonlyMap<ForgeViewerFilter, number> | ForgeFailure>
   /** Read the description and labels of a change request. Omission declares that this provider reads no descriptions. */
   readDescription?(ref: ChangeRequestRef, signal: AbortSignal): Promise<ChangeRequestDescription | ForgeFailure>
@@ -129,6 +129,12 @@ interface ForgeProvider {
   readiness(host: string, signal: AbortSignal): Promise<ForgeReadiness>
   /** Mark a draft change request ready for review, resolving to undefined once the host accepted it. */
   markReady(ref: ChangeRequestRef, signal: AbortSignal): Promise<ForgeActionFailure | undefined>
+  /**
+   * Change the state of a change request, resolving to undefined once the host accepted it; `ready` is the change of
+   * {@link ForgeProvider.markReady}. Omission declares that the provider makes no other change of state, and its
+   * snapshots then carry no `stateChanges`.
+   */
+  changeState?(ref: ChangeRequestRef, change: ChangeRequestStateChange, signal: AbortSignal): Promise<ForgeActionFailure | undefined>
   /** Merge a change request while its head is still `request.headSha`, resolving to undefined once merged. */
   merge(ref: ChangeRequestRef, request: MergeRequest, signal: AbortSignal): Promise<ForgeActionFailure | undefined>
   /**
@@ -258,8 +264,11 @@ interface ForgeCommitList {
 ```ts type-equiv
 /** Whether a provider can reach one host with the current credentials. */
 interface ForgeReadiness {
-  /** `ready`, `unauthenticated` (sign-in needed), or `unavailable` (tool missing or host unreachable). */
-  readonly state: 'ready' | 'unauthenticated' | 'unavailable'
+  /**
+   * `ready`, `unauthenticated` (sign-in needed), `tool-missing` (the command-line tool the provider runs was not found
+   * on the host machine), or `unavailable` (the host is unreachable or the check failed in another way).
+   */
+  readonly state: 'ready' | 'unauthenticated' | 'tool-missing' | 'unavailable'
   /** Human-readable detail, or null when ready. */
   readonly message: string | null
   /** Shell command the user runs on the host to sign in, while `unauthenticated`; null otherwise or when the provider names none. */
@@ -293,6 +302,15 @@ interface ForgeDescription {
 ```ts type-equiv
 /** Lifecycle state of a change request. */
 type ChangeRequestState = 'open' | 'closed' | 'merged'
+```
+
+```ts type-equiv
+/**
+ * A change of state that a reader asks the code host to make to a change request: `ready` marks a draft ready for
+ * review, `draft` turns an open one back into a draft, `close` closes an open one without merging it, and `reopen`
+ * opens a closed one again.
+ */
+type ChangeRequestStateChange = 'ready' | 'draft' | 'close' | 'reopen'
 ```
 
 ```ts type-equiv
@@ -351,6 +369,11 @@ interface ChangeRequestSnapshot {
   readonly state: ChangeRequestState
   /** Whether the author marked the change request as a draft. */
   readonly draft: boolean
+  /**
+   * The changes of state the signed-in user can ask the host for now, which follow the state and the user's rights; a
+   * merged change request has none. Omitted by a provider without {@link ForgeProvider.changeState}.
+   */
+  readonly stateChanges?: readonly ChangeRequestStateChange[]
   /** Author login, or null when the host hides it. */
   readonly author: string | null
   /** Branch that carries the proposed commits. */
@@ -427,10 +450,11 @@ interface ForgeFailure {
    * `too-large`: the host or the provider refuses an answer over its size limit, so reading again fails
    * the same way; `stale`: the head is no longer the commit the read named, so reading again at the head of
    * a later status can succeed; `rate-limited`: the host refused the read under its rate limit, so reading again
-   * succeeds only after the limit resets; `unsupported`: the provider does not offer the read; `unavailable`: any other
-   * failure.
+   * succeeds only after the limit resets; `unsupported`: the provider does not offer the read; `tool-missing`: the
+   * command-line tool the provider runs was not found on the host machine, so every read fails until it is installed;
+   * `unavailable`: any other failure.
    */
-  readonly code: 'not-found' | 'unauthenticated' | 'too-large' | 'stale' | 'rate-limited' | 'unsupported' | 'unavailable'
+  readonly code: 'not-found' | 'unauthenticated' | 'too-large' | 'stale' | 'rate-limited' | 'unsupported' | 'tool-missing' | 'unavailable'
   /** Human-readable cause. */
   readonly message: string
 }
@@ -521,7 +545,7 @@ interface ChangeRequestKnownState extends Pick<ChangeRequestBrief, 'state' | 'me
 
 ## Change request actions
 
-`ctx.forge.markReady` marks a draft ready for review, and `ctx.forge.merge` merges a change request only while its head is still the commit the user confirmed. Both resolve to a `ForgeActionFailure` instead of throwing when the host refuses, and poll a watched change request at once afterwards. A snapshot's `mergeReady` and `mergeMethods` tell a consumer when to offer a merge and with which methods; the [GitHub provider README](../../packages/experimental/forge-github/README.md#use-this-package) owns how GitHub answers both.
+`ctx.forge.markReady` marks a draft ready for review, `ctx.forge.changeState` asks a provider that has the operation for one change of state, `ready`, `draft`, `close`, or `reopen`, and `ctx.forge.merge` merges a change request only while its head is still the commit the user confirmed. They resolve to a `ForgeActionFailure` instead of throwing when the host refuses, and poll a watched change request at once afterwards. A snapshot's `mergeReady` and `mergeMethods` tell a consumer when to offer a merge and with which methods; the [GitHub provider README](../../packages/experimental/forge-github/README.md#use-this-package) owns how GitHub answers both.
 
 ```ts type-equiv
 /** A merge the user confirmed for the head commit they saw. */
@@ -916,13 +940,13 @@ interface ForgeViewedRequest {
 
 ## Viewer lists and descriptions
 
-A provider that declares `viewer` reads three lists of open change requests that involve the signed-in user on each of its hosts: `review-requested`, `authored`, and `involved`, which never share a change request. `ctx.forge.viewerSources()` names each provider's hosts, lists, and `maxItems`; `ctx.forge.listForViewer` reads one list most recently updated first, as `ChangeRequestSummary` items without the checks, reviewers, and merge state of a snapshot; and `ctx.forge.countForViewer` reads the size of every list on one host. Neither read joins status polling: a caller polls a list itself and watches each change request it shows in full. A provider, host, or list that offers no viewer list resolves to `unsupported`, and a host that refuses under its rate limit resolves to `rate-limited`.
+A provider that declares `viewer` reads three lists of change requests that involve the signed-in user on each of its hosts: `review-requested`, `authored`, and `involved`, which never share a change request. `ctx.forge.viewerSources()` names each provider's hosts, lists, and `maxItems`; `ctx.forge.listForViewer` reads the change requests of one list that are in one state (`open`, `merged`, or `closed`, which leaves out the merged ones), in one order (`updated`, `newest`, or `oldest`), of one author or of every author, as `ChangeRequestSummary` items without the checks, reviewers, and merge state of a snapshot; and `ctx.forge.countForViewer` reads the number of open change requests in every list on one host. A caller that shows several states reads the list once for each. Neither read joins status polling: a caller polls a list itself and watches each change request it shows in full. A provider, host, or list that offers no viewer list resolves to `unsupported`, and a host that refuses under its rate limit resolves to `rate-limited`.
 
 `ctx.forge.readDescription` reads the Markdown description and labels of a change request; raw HTML in its `body` must not render as HTML. `images` maps each image address a browser cannot load without the user's host session to an address the host issued for loading that image without one; those addresses stop loading at `imagesExpireAt`, after which a reader reads the description again. The [GitHub provider README](../../packages/experimental/forge-github/README.md#use-this-package) owns the searches and the image pairing.
 
 ```ts type-equiv
 /**
- * A list of open change requests that involve the signed-in user: `review-requested` asks the user or one of the user's
+ * A list of change requests that involve the signed-in user: `review-requested` asks the user or one of the user's
  * teams for a review; `authored` names the user as author; `involved` names the user in any other way, as an assignee,
  * a commenter, a reviewer, or a mention, and holds none of the other two lists' change requests.
  */
@@ -950,7 +974,7 @@ interface ForgeViewerSource extends ForgeViewerCapability {
 ```
 
 ```ts type-equiv
-/** One read of a list of open change requests that involve the signed-in user on one host. */
+/** One read of a list of change requests in one state that involve the signed-in user on one host. */
 interface ForgeViewerQuery {
   /** Lowercase host name from the provider's {@link ForgeViewerCapability.hosts}. */
   readonly host: string
@@ -960,6 +984,12 @@ interface ForgeViewerQuery {
   readonly repository: Pick<ForgeRepository, 'owner' | 'name'> | null
   /** Most change requests returned, a positive integer no greater than {@link ForgeViewerCapability.maxItems}. */
   readonly limit: number
+  /** The state of the change requests to list; `closed` leaves out the merged ones. */
+  readonly state: ChangeRequestState
+  /** The order the host cuts the list to `limit` in and returns it in. */
+  readonly order: ForgeViewerOrder
+  /** Login of the one author whose change requests to list, as a list named it, or null for every author. */
+  readonly author: string | null
 }
 ```
 
@@ -978,6 +1008,8 @@ interface ChangeRequestViewerReview {
 interface ChangeRequestSummary {
   /** The change request. */
   readonly ref: ChangeRequestRef
+  /** The state the list was read for. */
+  readonly state: ChangeRequestState
   /** Web page of the change request. */
   readonly url: string
   /** Title as the author wrote it. */
@@ -1001,15 +1033,17 @@ interface ChangeRequestSummary {
   readonly viewerRequest: { readonly team: string | null } | null
   /** ISO 8601 time of the host's last update to the change request. */
   readonly updatedAt: string
+  /** ISO 8601 time the change request was created. */
+  readonly createdAt: string
 }
 ```
 
 ```ts type-equiv
-/** One page of a viewer list, most recently updated first. */
+/** One page of a viewer list, in the query's order. */
 interface ForgeViewerList {
   /** Login of the signed-in user the provider read as. */
   readonly viewer: string
-  /** Change requests most recently updated first, at most the query's limit. */
+  /** Change requests in the query's order, at most the query's limit. */
   readonly items: readonly ChangeRequestSummary[]
   /** Number of change requests the host reports in the whole list; more than `items` holds when the list was cut. */
   readonly total: number
@@ -1516,7 +1550,7 @@ type ForgeChangeRequestStatesFrame =
   | { readonly type: 'changed'; readonly states: readonly ForgeChangeRequestListState[] }
 ```
 
-The changes view reads through the same Remote. `localDiff` reads one `ForgeLocalScope` of the Session's checkout, and `changeRequestDiff` reads a bound change request at the head of its latest status through the provider's `diff`, which returns a patch only for that head commit, or the `ForgeCommitRange` it names through the provider's `compare`; both return files that the Host parsed into `ForgeDiffFile` hunks, each with its review layer and change digest. `localCommits` and `changeRequestCommits` list the commits a range can name, the latter as null when the provider does not read commits. `localText` and `changeRequestText` read the new side of one file, which supplies the unchanged lines between hunks. Each inspection also sizes the `branch` scope as `ForgePanelState.local` for the Session panel's local changes row, always against the automatic fork point. A `branch` scope whose `base` names a ref compares with the merge base of HEAD and that branch instead; `diffBases` lists the branches the view offers, with the automatic fork point. When the head moved past the latest status, the provider returns `stale` and `ctx.forge.diff` polls the change request at once, once per head commit; `changeRequestDiff` rejects with `forgePanel/stale-head` and caches nothing, and the changes view keeps loading until a later status arrives, then reads again at that status's head. Review comments therefore always address the commit whose lines the view shows.
+The changes view reads through the same Remote. `localDiff` reads one `ForgeLocalScope` of the Session's checkout or of the head branch the scope names, and `changeRequestDiff` reads a bound change request at the head of its latest status through the provider's `diff`, which returns a patch only for that head commit, the `ForgeCommitRange` it names through the provider's `compare`, or the changes up to the commit a `ForgeCommitsUpTo` names, compared from the provider's `mergeBase` of the status's `baseSha` with that commit, which the provider reads by name whether or not the change request still lists it; both return files that the Host parsed into `ForgeDiffFile` hunks, each with its review layer and change digest. `localCommits` and `changeRequestCommits` list the commits a range can name, the latter as null when the provider does not read commits. `localText` and `changeRequestText` read the new side of one file, which supplies the unchanged lines between hunks. Each inspection also sizes the `branch` scope as `ForgePanelState.local` for the Session panel's local changes row, always against the automatic fork point. A `branch` scope whose `base` names a ref compares with the merge base of HEAD and that branch instead; `diffBases` lists the branches the view offers, with the automatic fork point. When the head moved past the latest status, the provider returns `stale` and `ctx.forge.diff` polls the change request at once, once per head commit; `changeRequestDiff` rejects with `forgePanel/stale-head` and caches nothing, and the changes view keeps loading until a later status arrives, then reads again at that status's head. Review comments therefore always address the commit whose lines the view shows.
 
 `changeRequestReview(session, url, headSha, fresh)` reads the threads of a bound change request at the head of the diff the view shows and refuses another head with `forgePanel/stale-head`, `forgePanel/review-unsupported` for a provider without review reads, and `forgePanel/review-failed` otherwise. It keeps one read per change request in memory, keyed by head commit and the status's update time and bounded by `maxCachedReviewBytes`, and reads again once the kept read is `reviewRefreshMs` old or when `fresh` asks for it, as the first read after the reader refreshes the view does: on GitHub a new comment or reply changes a pull request's update time, but resolving a thread does not. The changes view asks again at every status it receives while visible, and overlays the threads on the files the [panel README](../../packages/experimental/client-ui-forge/README.md#use-this-package) describes.
 
@@ -1537,22 +1571,53 @@ interface ForgeCommitRange {
 }
 ```
 
+The thread list of the changes view opens an outdated thread in the changes up to the commit it was written on, where the thread's lines still are; a lens reads such a view as the whole change request with that commit as its head.
+
 ```ts type-equiv
-/** Which local changes a diff covers; each reads the Session's checkout through Git. */
+/**
+ * The changes of a change request up to one commit, from the merge base of its base commit with that commit: what the
+ * whole change request showed while that commit was its head. The commit need not be among the change request's listed
+ * commits, as after its branch was rewritten.
+ */
+interface ForgeCommitsUpTo {
+  /** Full object name of the commit the changes end at. */
+  readonly upTo: string
+}
+```
+
+```ts type-equiv
+/** The commits a change request view shows instead of the whole change request. */
+type ForgeChangeCommits = ForgeCommitRange | ForgeCommitsUpTo
+```
+
+A local scope reads the checkout of the Session's current directory unless it names a `head`: the full ref of a branch under `refs/heads/` or `refs/remotes/` that `show-ref --verify` finds in the Session's repository. The Host reads that branch where it is checked out. When `git worktree list` names a worktree of the repository for the branch and inspection finds a checkout of the same repository with the branch checked out there, Git runs in that worktree under the reading Session's sandbox policy: every scope reads its working tree, and the result names the directory in `worktree`. Otherwise, as for every remote-tracking branch, only the `branch` scope applies, and it compares committed content, with the ref in place of HEAD and without uncommitted or untracked files; another scope rejects with `forgePanel/no-working-tree`. A head that names the Session's own checked-out branch reads the Session's checkout. While a scope with a head names no `base`, its fork point is the merge base of the head with the commit the Session's own HEAD names, so the scope covers what the branch changed since it left the Session's work, also in a repository without a remote; the result names the Session's checked-out branch, or its abbreviated commit on a detached HEAD, as `base`.
+
+`diffBases(session, head, query)` and `localCommits(session, head, base)` take the same head, or null for the Session's own checkout. `diffBases` leaves out the branch the scope shows and, for a head, the Session's checked-out branch, which its automatic base names, and gives each local branch the directory of the worktree that has it checked out, so the page lists the branches a reader can show through the same Remote method with a null head. A head whose branch does not exist rejects a read with `forgePanel/head-missing`. `localWrite` takes no head and writes the Session's own checkout.
+
+```ts type-equiv
+/**
+ * Which local changes a diff covers. Without `head` each reads the checkout of the Session's current directory through
+ * Git. With `head`, the full ref name of a branch under `refs/heads/` or `refs/remotes/`, it reads that branch in place
+ * of the checked-out one: in the worktree of the repository that has the branch checked out, where every scope applies
+ * and HEAD below is that worktree's, or, when no worktree has it, from the branch's commits, where only the `branch`
+ * scope applies and no uncommitted or untracked file shows.
+ */
 type ForgeLocalScope =
   /**
-   * The working tree and untracked files against a fork point: the merge base of HEAD with the
-   * `base` ref, or while `base` is null, the base commit of the worktree the Session created,
-   * else the merge base of HEAD with the default branch of the code host remote. With `commits`, only the changes
-   * of those commits between the fork point and HEAD, without uncommitted or untracked files.
+   * The working tree and untracked files against a fork point: the merge base of HEAD with the `base` ref. While
+   * `base` is null, a scope with a `head` uses the merge base with the commit the Session's own HEAD names; a scope
+   * without one uses, in the worktree the Session created, the nearest commit HEAD shares with the worktree's base
+   * branch, with that branch's upstream, or with the commit the worktree started at, and elsewhere the merge base of
+   * HEAD with the default branch of the code host remote. With `commits`, only the changes of those commits between
+   * the fork point and HEAD, without uncommitted or untracked files.
    */
-  | { readonly kind: 'branch'; readonly base: string | null; readonly commits: ForgeCommitRange | null }
+  | { readonly kind: 'branch'; readonly head?: string; readonly base: string | null; readonly commits: ForgeCommitRange | null }
   /** The working tree and untracked files against HEAD. */
-  | { readonly kind: 'uncommitted' }
+  | { readonly kind: 'uncommitted'; readonly head?: string }
   /** The working tree and untracked files against the index. */
-  | { readonly kind: 'unstaged' }
+  | { readonly kind: 'unstaged'; readonly head?: string }
   /** The index against HEAD. */
-  | { readonly kind: 'staged' }
+  | { readonly kind: 'staged'; readonly head?: string }
 ```
 
 ```ts type-equiv
@@ -1562,15 +1627,26 @@ interface ForgeBaseBranch {
   readonly ref: string
   /** The ref without `refs/heads/` or `refs/remotes/`, such as `master` or `origin/master`. */
   readonly name: string
+  /**
+   * Directory Git registered for the worktree that has this local branch checked out, absent when none has; a scope
+   * that names the branch as its head reads that worktree.
+   */
+  readonly worktree?: string
 }
 ```
 
 ```ts type-equiv
 /** What the `branch` scope compares with while no base branch is chosen. */
 interface ForgeAutomaticBase {
-  /** The created worktree's base branch or abbreviated base commit, or the default branch of the code host remote. */
+  /**
+   * The created worktree's base branch or abbreviated base commit, or the default branch of the code host remote;
+   * for a scope with a `head`, the Session's checked-out branch, or its abbreviated HEAD commit when detached.
+   */
   readonly name: string
-  /** Whether the fork point is the base commit of the worktree the Session created rather than a merge base. */
+  /**
+   * Whether the fork point is the commit the worktree the Session created started at, which stands in while that
+   * worktree has no base branch to find a merge base with.
+   */
   readonly worktree: boolean
 }
 ```
@@ -1582,7 +1658,7 @@ interface ForgeBaseBranches {
   readonly automatic: ForgeAutomaticBase | null
   /** Remote-tracking branches without symbolic refs such as `origin/HEAD`, most recently committed first, at most `maxBranches`. */
   readonly remote: readonly ForgeBaseBranch[]
-  /** Local branches other than the checked-out one, most recently committed first, at most `maxBranches`. */
+  /** Local branches other than the one the scope shows, most recently committed first, at most `maxBranches`. */
   readonly local: readonly ForgeBaseBranch[]
 }
 ```
@@ -1632,6 +1708,8 @@ interface ForgeDiffFile {
   readonly oversized: boolean
   /** Whether Git does not track the file yet; only local diffs list such files. */
   readonly untracked: boolean
+  /** Whether the path is a submodule, whose change is the commit recorded for it and whose hunks hold no file content. */
+  readonly submodule: boolean
   /** Lines added. */
   readonly additions: number
   /** Lines deleted. */
@@ -1657,13 +1735,61 @@ interface ForgeLocalDiff {
   readonly files: readonly ForgeDiffFile[]
   /** Untracked files left out beyond `maxUntrackedFiles`. */
   readonly omitted: number
+  /**
+   * Top-level directory of the worktree the scope read for its `head`; absent for the Session's own checkout and for
+   * a head read from its commits.
+   */
+  readonly worktree?: string
+}
+```
+
+`localWrite(session, write)` stages, unstages, or restores whole files of the Session's checkout, or returns index entries to an earlier tree. The caller's press authorizes the write, so its Git commands run without the Session's sandbox policy and under every access mode. A `stage` or a `restore` names each file with the digest of the change the reader saw and refuses the whole write with `forgePanel/local-stale` when the `unstaged` scope, read again, lists another change. Either refuses with `forgePanel/local-path-replaced` when a deleted file's path holds a directory, and a `restore` refuses a file whose `submodule` is true. The result of a `stage` or an `unstage` carries the index before the write as a tree, which a `reindex` of the same paths returns to.
+
+```ts type-equiv
+/** One file of a local write, as the `unstaged` scope listed it for the reader. */
+interface ForgeLocalWriteFile {
+  /** Path relative to the repository root, as the diff names it. */
+  readonly path: string
+  /** Digest of the change the reader saw. */
+  readonly digest: string
+}
+```
+
+```ts type-equiv
+/**
+ * A write a person makes from the changes view to the index or the working tree of the Session's checkout, on whole
+ * files. The person's press authorizes it, so the Session's access mode does not bound it.
+ */
+type ForgeLocalWrite =
+  /** Copy the working-tree state of the files into the index, adding untracked files and recording deletions. */
+  | { readonly kind: 'stage'; readonly files: readonly ForgeLocalWriteFile[] }
+  /** Return the index entries of the paths to HEAD; a staged rename names both of its paths. */
+  | { readonly kind: 'unstage'; readonly paths: readonly string[] }
+  /**
+   * Return the working-tree files to their index entries and delete untracked files. A file Git tracks without
+   * content yet, as `git add --intent-to-add` leaves it, is refused, because its index entry is empty; so is a
+   * submodule, whose checkout a restore leaves as it is.
+   */
+  | { readonly kind: 'restore'; readonly files: readonly ForgeLocalWriteFile[] }
+  /** Return the index entries of the paths to `tree`, the {@link ForgeLocalWriteResult.undo} of an earlier write. */
+  | { readonly kind: 'reindex'; readonly tree: string; readonly paths: readonly string[] }
+```
+
+```ts type-equiv
+/** What a local write left for undoing it. */
+interface ForgeLocalWriteResult {
+  /**
+   * Object name of the index as a tree before a `stage` or `unstage`, which a `reindex` of the same paths returns to;
+   * null for other writes and while the index holds unmerged entries.
+   */
+  readonly undo: string | null
 }
 ```
 
 ```ts type-equiv
 /** Changes of a change request, or of consecutive commits of it, as its code host computes them. */
 interface ForgeChangeRequestDiff {
-  /** Commit whose new side the diff describes: the head, or the last chosen commit. */
+  /** Commit whose new side the diff describes: the head, the last chosen commit, or the commit the changes go up to. */
   readonly headSha: string
   /** Changed files in the host's order. */
   readonly files: readonly ForgeDiffFile[]
@@ -1715,7 +1841,7 @@ interface ForgeLocalChanges {
 
 ### Review page
 
-The [code review page](../../packages/experimental/client-ui-forge/README.md#use-this-package) reads change requests by URL instead of through a Session binding. Its `forgePanel` methods (`reviewLists`, `reviewCount`, `reviewChangeRequest`, `reviewDescription`, `reviewActivity`, `reviewComment`, `reviewSetAutoMerge`, and the `review*` reads and actions that mirror the Session-bound ones) resolve the URL with `ForgeService.changeRequestFromUrl`, fail with `forgePanel/unrecognized-url` when no provider serves it, and name no Session resource, so only callers that may use the Host's code host credentials reach them. One list hub reads the [viewer lists](#viewer-lists-and-descriptions) only while a list or count stream lasts: streams of one repository scope share one reader that reads every list of every host each `reviewListIntervalMs`, hosts in parallel and each host's lists in order, stops the round's further reads on a host that refuses the viewer or is rate-limited, and reads a host whose read failed again later each time, up to `reviewMaxBackoffMs`, while the other hosts keep their cadence; the count reads every `reviewCountIntervalMs` in the same way, and lists of every repository refresh it too. A scope is every repository of every host or one `ForgeReviewRepository`, which names its host and is read on that host only. `reviewLists` streams `ForgeReviewFrame` values with each host's lists, the items of the latest successful read, the failure of the latest read, and, for a host that refused the viewer, the sign-in command its provider's `readiness` names; `reviewCount` streams `ForgeReviewCountFrame` values; and `reviewChangeRequest` streams `ForgeReviewChangeRequest` values for the shown change request, which is polled through `ForgeService.watch` while its stream lasts.
+The [code review page](../../packages/experimental/client-ui-forge/README.md#use-this-package) reads change requests by URL instead of through a Session binding. Its `forgePanel` methods (`reviewLists`, `reviewCount`, `reviewChangeRequest`, `reviewDescription`, `reviewActivity`, `reviewComment`, `reviewSetAutoMerge`, and the `review*` reads and actions that mirror the Session-bound ones) resolve the URL with `ForgeService.changeRequestFromUrl`, fail with `forgePanel/unrecognized-url` when no provider serves it, and name no Session resource, so only callers that may use the Host's code host credentials reach them. One list hub reads the [viewer lists](#viewer-lists-and-descriptions) only while a list or count stream lasts: streams of one `ForgeReviewQuery`, which names the repository scope, the states, the order, and the author, share one reader that reads every list of every host each `reviewListIntervalMs`, hosts in parallel, each host's lists in order, and each list's states at the same time, stops the round's further reads on a host that refuses the viewer or is rate-limited, and reads a host whose read failed again later each time, up to `reviewMaxBackoffMs`, while the other hosts keep their cadence; the count reads every `reviewCountIntervalMs` in the same way, and the lists of the open change requests of every author in every repository refresh it too. A scope is every repository of every host or one `ForgeReviewRepository`, which names its host and is read on that host only. `reviewLists` streams `ForgeReviewFrame` values with each host's lists, the items of the latest successful read of every listed state joined state after state, the failure of the latest read, and, for a host that refused the viewer, the sign-in command its provider's `readiness` names; `reviewCount` streams `ForgeReviewCountFrame` values; and `reviewChangeRequest` streams `ForgeReviewChangeRequest` values for the shown change request, which is polled through `ForgeService.watch` while its stream lasts.
 
 The chat tab starts in the blank Session `connectWorkspace` resolves and records the change request with `reviewStage`; the Host keeps that choice in memory and binds the change request once the Session's next message enters its inbox, so an untouched blank stays unbound.
 
@@ -1800,7 +1926,7 @@ interface ForgeLensKeep {
 }
 ```
 
-`ctx.forgeChanges` also mints and reads changes addresses, names the tab `kinds`, and opens a view with `open(target, { path, lens })` in the Session the sidebar shows. `registerAnnotations(source)` adds line annotations: the source observes each view's annotations by path, and its `forge.diff.line.annotation` entry, keyed by the source's identity, draws each one inside a frame the view draws. Annotations stack on the row of their last line after the comment form, the browser drafts, and the host threads, in the column of their side; whole-file annotations come first, and those written on another `digest` follow the file in their own section. A file shows at most `maxAnnotationsPerFile`, and a file that draws its lines draws no annotation before its section comes within reach of the scrollport. The owner props of every slot live in [`src/client/slots.ts`](../../packages/experimental/client-ui-forge/src/client/slots.ts).
+`ctx.forgeChanges` also mints and reads changes addresses, names the tab `kinds`, and opens a view with `open(target, { path, lens })` in the Session the sidebar shows. `registerAnnotations(source)` adds line annotations: the source observes each view's annotations by path, and its `forge.diff.line.annotation` entry, keyed by the source's identity, draws each one inside a frame the view draws. Annotations stack on the row of their last line after the comment form, the browser drafts, and the host threads, in the column of their side; whole-file annotations come first, and those written on another `digest` follow the file in their own section. A file shows at most `maxAnnotationsPerFile`, and a file that draws its lines draws no annotation before its section comes within reach of the scrollport. A local changes view that shows a `head` branch other than the Session's own checkout draws no annotation and no entry of the `forge.changes.toolbar`, `forge.changes.file.menu`, and `forge.diff.comment.actions` slots. The owner props of every slot live in [`src/client/slots.ts`](../../packages/experimental/client-ui-forge/src/client/slots.ts).
 
 ```ts type-equiv
 /** Where one line annotation sits in a file of a changes view. */
@@ -1901,7 +2027,8 @@ changeRequestUrl(ref: ChangeRequestRef): string
 async findByHead(repository: ForgeRepository, branch: string, signal: AbortSignal): Promise<readonly ChangeRequestRef[]>
 
 /**
- * Report whether a provider can reach one host with current credentials.
+ * Report whether a provider can reach one host with current credentials. A provider replaced while it is probed gives
+ * no answer; its successor is probed instead.
  * @param repository - forge family of a registered provider and the host to probe; a repository names both.
  * @param signal - cancellation for the probe.
  * @returns the provider's readiness for the host.
@@ -1917,6 +2044,16 @@ async readiness(repository: Pick<ForgeRepository, 'forge' | 'host'>, signal: Abo
  * @throws when no provider serves the change request's forge, or with `signal.reason` when it aborts.
  */
 async markReady(ref: ChangeRequestRef, signal: AbortSignal): Promise<ForgeActionFailure | undefined>
+
+/**
+ * Change the state of a change request, then poll it at once when it is watched.
+ * @param ref - change request served by a registered provider.
+ * @param change - the change of state to ask the host for.
+ * @param signal - cancellation of the request.
+ * @returns undefined once the host accepted the change, or why it did not; a provider that changes no state fails.
+ * @throws when no provider serves the change request's forge, or with `signal.reason` when it aborts.
+ */
+async changeState(ref: ChangeRequestRef, change: ChangeRequestStateChange, signal: AbortSignal): Promise<ForgeActionFailure | undefined>
 
 /**
  * Merge a change request while its head is still `request.headSha`, then
@@ -2096,9 +2233,9 @@ async mergeBase(ref: ChangeRequestRef, base: string, head: string, signal: Abort
 viewerSources(): ForgeViewerSource[]
 
 /**
- * Read one list of open change requests that involve the signed-in user.
+ * Read the change requests of one list, in one state, that involve the signed-in user.
  * @param forge - forge family of a registered provider.
- * @param query - host, list, repository, and limit of the read.
+ * @param query - host, list, state, order, repository, author, and limit of the read.
  * @param signal - cancellation of the read.
  * @returns the list, or why the host did not provide it; `unsupported` when the provider does not offer the host or list.
  * @throws when no provider serves `forge`, or with `signal.reason` when it aborts.
@@ -2262,26 +2399,40 @@ Serves the forge panel. Following a Session inspects the checkout of its current
 @Remote({ mode: 'stream' }) async *changeRequestStates(signal: AbortSignal): AsyncIterable<ForgeChangeRequestStatesFrame>
 
 /**
- * Stream the review page's lists of the signed-in user's open change requests on every host a provider lists them on:
- * the lists read so far first, then a frame after each read settles. Readers of one repository scope share one
- * reader, which reads each host every `reviewListIntervalMs` while some stream lasts and reads a host whose read failed
- * again later each time, up to `reviewMaxBackoffMs`, without delaying the other hosts; nothing is read while no stream
- * lasts. The stream ends when `signal` aborts or the Remote stops.
- * @param repository - one repository to list in, read on its host only, or null for every repository the user can
- * read on every host.
+ * Stream the review page's lists of the signed-in user's change requests on every host a provider lists them on:
+ * the lists read so far first, then a frame after each read settles. Streams of the same repository, states, order,
+ * and author share one reader, which reads each host every `reviewListIntervalMs` while some stream lasts, one state
+ * after the other, and reads a host whose read failed again later each time, up to `reviewMaxBackoffMs`, without
+ * delaying the other hosts; nothing is read while no stream lasts. The lists stay for the next stream of the same
+ * choice, which reads a host again only once it is due. The stream ends when `signal` aborts or the Remote stops.
+ * @param query - the repository to list in, or every repository the user can read on every host; the states, whose
+ * change requests each list holds up to `reviewPageSize` of; the order each host cuts a state to that size in; and
+ * the one author to list, or every author.
  * @param signal - ends the stream.
  * @returns frames, each complete.
  */
-@Remote({ mode: 'stream' }) async *reviewLists( repository: ForgeReviewRepository | null, signal: AbortSignal, ): AsyncIterable<ForgeReviewFrame>
+@Remote({ mode: 'stream' }) async *reviewLists(query: ForgeReviewQuery, signal: AbortSignal): AsyncIterable<ForgeReviewFrame>
 
 /**
  * Stream the number of open change requests that ask the signed-in user for a review, summed over the hosts read:
  * the latest count first, then each change. It is read every `reviewCountIntervalMs` while some stream lasts, and a
- * list stream of every repository updates it as well. The stream ends when `signal` aborts or the Remote stops.
+ * list stream of the open change requests of every author in every repository updates it as well. The stream ends
+ * when `signal` aborts or the Remote stops.
  * @param signal - ends the stream.
  * @returns frames, each complete.
  */
 @Remote({ mode: 'stream' }) async *reviewCount(signal: AbortSignal): AsyncIterable<ForgeReviewCountFrame>
+
+/**
+ * Stream the hosts on which each registered provider lists the signed-in user's change requests, for the host lists
+ * on the Plugins page: the current hosts first, then the hosts after each provider change. A provider lists them on
+ * the hosts of its configuration and on the hosts it adds itself, such as the ones its command-line tool is signed in
+ * to. The read names no Session, so, like the review page reads, only callers that may use the Host's code host
+ * credentials reach it. The stream ends when `signal` aborts or the Remote stops.
+ * @param signal - ends the stream.
+ * @returns frames, each complete; a provider that lists no change requests is absent.
+ */
+@Remote({ mode: 'stream' }) async *providerHosts(signal: AbortSignal): AsyncIterable<ForgeProviderHostsFrame>
 
 /**
  * Read every streamed review page list and the count again at once.
@@ -2396,15 +2547,15 @@ Serves the forge panel. Following a Session inspects the checkout of its current
 @Remote async reviewSubmit(url: string, request: ForgeReviewRequest, signal: AbortSignal): Promise<ForgeReviewResult>
 
 /**
- * Read the changes of a change request the review page shows, or of consecutive commits of it.
+ * Read the changes of a change request the review page shows, of consecutive commits of it, or of it up to one commit.
  * @param url - web URL of the change request.
- * @param commits - consecutive commits of the change request, or null for all of it.
+ * @param commits - consecutive commits of the change request, the commit its changes go up to, or null for all of it.
  * @param signal - request cancellation.
  * @returns the files and the commit they end at, without a local checkout count.
  * @throws as {@link ForgePanelController.changeRequestDiff} does, with `forgePanel/unrecognized-url` in place of
  * `forgePanel/not-bound`.
  */
-@Remote async reviewDiff(url: string, commits: ForgeCommitRange | null, signal: AbortSignal): Promise<ForgeChangeRequestDiff>
+@Remote async reviewDiff(url: string, commits: ForgeChangeCommits | null, signal: AbortSignal): Promise<ForgeChangeRequestDiff>
 
 /**
  * List the commits of a change request the review page shows.
@@ -2459,6 +2610,17 @@ Serves the forge panel. Following a Session inspects the checkout of its current
  * `forgePanel/action-unknown` with the host's reason.
  */
 @Remote async reviewMarkReady(url: string, signal: AbortSignal): Promise<void>
+
+/**
+ * Change the state of a change request the review page shows: mark a draft ready, turn it back into a draft, close
+ * it, or reopen it.
+ * @param url - web URL of the change request.
+ * @param change - the change of state.
+ * @param signal - request cancellation.
+ * @throws `forgePanel/unrecognized-url` when no provider serves the URL; `forgePanel/action-failed` or
+ * `forgePanel/action-unknown` with the host's reason.
+ */
+@Remote async reviewChangeState(url: string, change: ChangeRequestStateChange, signal: AbortSignal): Promise<void>
 
 /**
  * Merge a change request the review page shows while its head is still `headSha`.
@@ -2556,15 +2718,20 @@ Serves the forge panel. Following a Session inspects the checkout of its current
 @Remote async worktreeBases(session: Session, query: string, signal: AbortSignal): Promise<ForgeWorktreeBases>
 
 /**
- * List the branches the `branch` scope of the Session's current checkout can compare with.
+ * List the branches the `branch` scope can compare with, for the Session's current checkout or for a head branch
+ * read in its place.
  * @param session - Session whose checkout is read.
+ * @param head - full ref of the branch the scope reads in place of the checked-out one, or null for the checkout.
  * @param query - text the branch names must contain, ignoring case; empty for every branch.
  * @param signal - request cancellation.
  * @returns the automatic fork point and at most `maxBranches` remote-tracking and local branches each,
- * most recently committed first, without the checked-out branch.
- * @throws `forgePanel/not-a-checkout` outside a checkout; the Git error when Git fails or the listed refs exceed `maxDiffBytes`.
+ * most recently committed first, without the branch the scope shows and, for a head, without the Session's
+ * checked-out branch, which the automatic fork point compares with; a local branch that a worktree has checked
+ * out names that worktree's directory.
+ * @throws `forgePanel/not-a-checkout` outside a checkout; `forgePanel/head-missing` when the head does not exist; the
+ * Git error when Git fails or the listed refs exceed `maxDiffBytes`.
  */
-@Remote async diffBases(session: Session, query: string, signal: AbortSignal): Promise<ForgeBaseBranches>
+@Remote async diffBases(session: Session, head: string | null, query: string, signal: AbortSignal): Promise<ForgeBaseBranches>
 
 /**
  * Bind a change request to a Session by URL, or restore a dismissed binding.
@@ -2574,15 +2741,6 @@ Serves the forge panel. Following a Session inspects the checkout of its current
  * @throws `forgePanel/unrecognized-url` when no registered provider serves the URL.
  */
 @Remote async track(session: Session, url: string, signal: AbortSignal): Promise<void>
-
-/**
- * Read a web URL as a change request, without binding it.
- * @param url - web URL, which may name one page of a change request.
- * @param signal - request cancellation.
- * @returns the provider's canonical URL of the change request, which its Session binding and changes view use,
- * or null when no registered provider serves the URL.
- */
-@Remote async recognize(url: string, signal: AbortSignal): Promise<string | null>
 
 /**
  * Hide a visible binding of a Session; other URLs leave the Session unchanged.
@@ -2613,13 +2771,15 @@ Serves the forge panel. Following a Session inspects the checkout of its current
 @Remote async revisit(sessionId: SessionId, signal: AbortSignal): Promise<void>
 
 /**
- * Read the changes one scope covers in the checkout of the Session's
- * current directory, with Git using the Session's sandbox policy.
+ * Read the changes one scope covers in the checkout of the Session's current directory, or for the head branch the
+ * scope names: in the worktree that has it checked out, else from its commits. Git uses the Session's sandbox policy.
  * @param session - Session whose checkout is read.
  * @param scope - which changes to read.
  * @param signal - request cancellation.
- * @returns the files, the base of the `branch` scope, and the untracked files left out.
- * @throws `forgePanel/not-a-checkout` outside a checkout; `forgePanel/base-missing` when the base branch
+ * @returns the files, the base of the `branch` scope, the untracked files left out, and the worktree read for a head.
+ * @throws `forgePanel/not-a-checkout` outside a checkout; `forgePanel/head-missing` when the head the scope names
+ * does not exist; `forgePanel/no-working-tree` for another scope than `branch` whose head no worktree has checked
+ * out; `forgePanel/base-missing` when the base branch
  * chosen for the `branch` scope does not exist; `forgePanel/no-fork-point` for the `branch` scope without
  * a fork point; `forgePanel/commits-missing` when chosen commits are not between the fork point and HEAD in order;
  * `forgePanel/commits-not-linear` when a chosen commit's first parent is not the commit listed before it;
@@ -2629,31 +2789,51 @@ Serves the forge panel. Following a Session inspects the checkout of its current
 @Remote async localDiff(session: Session, scope: ForgeLocalScope, signal: AbortSignal): Promise<ForgeLocalDiff>
 
 /**
- * List the commits of the `branch` scope of the Session's current checkout, which the changes view can show one or
- * several of instead of the whole scope.
+ * List the commits of the `branch` scope of the Session's current checkout or of a head branch read in its place,
+ * which the changes view can show one or several of instead of the whole scope.
  * @param session - Session whose checkout is read.
+ * @param head - full ref of the branch the scope reads in place of the checked-out one, or null for the checkout.
  * @param base - the base ref of the `branch` scope, or null for its automatic fork point.
  * @param signal - request cancellation.
- * @returns the newest `maxCommits` commits between the fork point and HEAD, oldest first, and HEAD's commit.
- * @throws `forgePanel/not-a-checkout` outside a checkout; `forgePanel/base-missing` when the base branch does not
- * exist; `forgePanel/no-fork-point` without a fork point; the Git error when Git fails or the listing exceeds `maxDiffBytes`.
+ * @returns the newest `maxCommits` commits between the fork point and the shown HEAD or branch, oldest first, and its commit.
+ * @throws `forgePanel/not-a-checkout` outside a checkout; `forgePanel/head-missing` when the head does not exist;
+ * `forgePanel/base-missing` when the base branch does not exist; `forgePanel/no-fork-point` without a fork point;
+ * the Git error when Git fails or the listing exceeds `maxDiffBytes`.
  */
-@Remote async localCommits(session: Session, base: string | null, signal: AbortSignal): Promise<ForgeLocalCommits>
+@Remote async localCommits(session: Session, head: string | null, base: string | null, signal: AbortSignal): Promise<ForgeLocalCommits>
 
 /**
  * Read the new side of one changed file in a scope, which supplies the
  * unchanged lines between its hunks: the index for `staged`, the last chosen commit for chosen commits of
- * the `branch` scope, else the working tree.
+ * the `branch` scope, the branch for a head read from its commits, else the working tree of the checkout the scope reads.
  * @param session - Session whose checkout is read.
  * @param scope - the scope the diff was read in.
  * @param path - path relative to the checkout's top-level directory, as the diff names it.
  * @param signal - request cancellation.
  * @returns the text.
- * @throws `forgePanel/not-a-checkout` outside a checkout; `forgePanel/diff-too-large` over `maxDiffBytes`;
+ * @throws `forgePanel/not-a-checkout` outside a checkout; `forgePanel/head-missing` and `forgePanel/no-working-tree`
+ * as for {@link ForgePanelController.localDiff}; `forgePanel/diff-too-large` over `maxDiffBytes`;
  * `forgePanel/commits-missing` for a chosen commit that is not a full object name; an error for a path outside
  * the checkout, binary content, or a failed read.
  */
 @Remote async localText(session: Session, scope: ForgeLocalScope, path: string, signal: AbortSignal): Promise<string>
+
+/**
+ * Stage, unstage, or restore whole files in the checkout of the Session's current directory, or return index
+ * entries to the tree an earlier write reported. The caller's press authorizes the write, so Git runs without the
+ * Session's sandbox policy and under any access mode. The Session's panel inspects the checkout again afterwards,
+ * whether or not the write succeeded.
+ * @param session - Session whose checkout is written.
+ * @param write - the write; `stage` and `restore` name each file with the digest of the change the reader saw.
+ * @param signal - request cancellation.
+ * @returns the index before a `stage` or `unstage` as a tree, for undoing it.
+ * @throws `forgePanel/not-a-checkout` outside a checkout; `forgePanel/local-stale` before anything is written when a
+ * file's unstaged change is not the one the reader saw; `forgePanel/local-path-replaced` before anything is written
+ * when a deleted file's path holds a directory; the errors of {@link ForgePanelController.localDiff} for the
+ * `unstaged` scope; an error for a path outside the checkout, a tree that is not a full object name, a restore of a
+ * submodule or of a file without index content, or a Git failure.
+ */
+@Remote async localWrite(session: Session, write: ForgeLocalWrite, signal: AbortSignal): Promise<ForgeLocalWriteResult>
 
 /**
  * Load complete checks for the change request whose list the user opened.
@@ -2685,22 +2865,27 @@ Serves the forge panel. Following a Session inspects the checkout of its current
  * of the commit the diff ends at. Without `commits` the diff covers the change
  * request at the head commit of its latest status; a patch already read at the
  * same head commit and base branch is reused from memory with its attributes, for
- * any Session, until `maxCachedDiffBytes` evicts it. With `commits`, it covers those
- * commits, from the first one's first parent to the last, and is read every time.
+ * any Session, until `maxCachedDiffBytes` evicts it. With consecutive `commits`, it covers those
+ * commits, from the first one's first parent to the last; with `commits` up to one commit, it covers
+ * the change request as that commit ended it, from the merge base of the status's base commit with
+ * that commit, which the host reads by name whether or not the change request still lists it. Either
+ * is read every time.
  * @param session - Session the change request is bound to.
  * @param url - binding URL of the change request.
- * @param commits - consecutive commits of the change request, or null for all of it.
+ * @param commits - consecutive commits of the change request, the commit its changes go up to, or null for all of it.
  * @param signal - request cancellation.
  * @returns the files, the commit they end at, each file's web page, and the commits the checkout has beyond the head.
  * @throws `forgePanel/not-bound` unless the URL is a visible binding of the Session that a provider serves;
- * `forgePanel/commits-missing` when chosen commits are not among the change request's commits in order;
+ * `forgePanel/commits-missing` when chosen commits are not among the change request's commits in order, and for a
+ * commit to go up to that is not a full object name or that the host does not have;
  * `forgePanel/commits-not-linear` when a chosen commit's first parent is not the commit listed before it;
  * `forgePanel/stale-head` without `commits` when the head moved past the latest status, which is then polled again;
  * `forgePanel/diff-too-large` when the host or its provider refuses the diff over a size limit;
- * `forgePanel/diff-failed` before its status was read, for a first chosen commit without a parent, and when the host
- * does not provide the commits, the diff, or an existing `.gitattributes` otherwise.
+ * `forgePanel/diff-failed` before its status was read, for a first chosen commit without a parent, for changes up
+ * to a commit while the status names no base commit, and when the host does not provide the commits, the merge
+ * base, the diff, or an existing `.gitattributes` otherwise.
  */
-@Remote async changeRequestDiff( session: Session, url: string, commits: ForgeCommitRange | null, signal: AbortSignal, ): Promise<ForgeChangeRequestDiff>
+@Remote async changeRequestDiff( session: Session, url: string, commits: ForgeChangeCommits | null, signal: AbortSignal, ): Promise<ForgeChangeRequestDiff>
 
 /**
  * Read one file of a change request's repository at a commit, which

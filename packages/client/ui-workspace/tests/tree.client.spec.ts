@@ -127,6 +127,12 @@ describe('currentRowSessionId', () => {
     expect(currentRowSessionId(withMain(sessions, sid('grandchild')))).toBe('root')
   })
 
+  it('resolves a viewed side conversation through side and subagent sources to the main conversation', () => {
+    const side = (id: string, parentId: string): SessionSummary => ({ ...summary(id, 0), origin: 'side', parentId: sid(parentId) })
+    const sessions = list(summary('root', 1), side('side', 'root'), sub('agent', 'side'), side('nested', 'agent'))
+    expect(currentRowSessionId(withMain(sessions, sid('nested')))).toBe('root')
+  })
+
   it('stops at an absent parent or a lineage cycle', () => {
     expect(currentRowSessionId(withMain(list(sub('orphan', 'missing')), sid('orphan')))).toBe('orphan')
     expect(currentRowSessionId(withMain(list(sub('a', 'b'), sub('b', 'a')), sid('a')))).toBe('a')
@@ -451,6 +457,20 @@ describe('deriveGroups', () => {
       sessions, [workspace('first', ['parent', 'fork'])], 'parent', noArchive, 'default',
       noAttention, { items: [], hasMore: false }, 10,
     ).items[0]).toMatchObject({ id: parent.id, runningSubagentCount: 1 })
+  })
+
+  it('hides side-origin sessions from groups, the flat list, and title search', () => {
+    const source = summary('source', 1)
+    const side = { ...summary('source side', 2), origin: 'side' as const }
+    const sessions = list(source, side)
+    const groups = deriveGroups(sessions, [workspace('first', ['source', 'source side'])], noRows, noAttention, view(['first']))
+
+    expect(groups[0]!.sessions.map(node => node.id)).toEqual([source.id])
+    expect(groups[0]!.sessionCount).toBe(1)
+    expect(deriveFlat(sessions, visibleSessionIds(sessions, noArchive, 'default'), noRows, noAttention)
+      .map(node => node.id)).toEqual([source.id])
+    expect(searchResults(sessions, [], 'source', noArchive, 'default', noAttention, { items: [], hasMore: false }, 10)
+      .items.map(item => item.id)).toEqual([source.id])
   })
 
   it('uses current child status only for members of the direct parent catalog', () => {

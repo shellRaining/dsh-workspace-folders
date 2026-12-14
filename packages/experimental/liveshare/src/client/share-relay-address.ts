@@ -9,7 +9,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react'
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { NS } from './locales.ts'
 import type { OwnerShares } from './owner-shares.ts'
@@ -143,7 +143,7 @@ export function useShareRelayAddress(options: ShareRelayAddressOptions): ShareRe
   const [permission, setPermission] = useState<RelayPermission>('idle')
   const [permissionError, setPermissionError] = useState('')
   /** Address the connectivity step has already been started for, so one address is asked once. */
-  const checkedAddress = useRef<string>()
+  const checkedAddress = useRef<string>(undefined)
 
   useEffect(() => {
     let cancelled = false

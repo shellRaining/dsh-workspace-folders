@@ -3,11 +3,12 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ForgeFailure, ForgeProvider, ForgeReadiness, ForgeReviewData, ForgeViewedFiles } from '@deepseek-ai/dsh-experimental-forge'
 import { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
-import { appendPluginRecord, type SessionId } from '@deepseek-ai/dsh-session'
+import { type SessionId } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import type { Session } from '@deepseek-ai/dsh-session'
 import WorktreeService from '@deepseek-ai/dsh-experimental-worktree'
 import ForgePanelController from '../src/index.ts'
-import type { Config, ForgeLocalDiff, ForgePanelState, ForgeSessionWorktree, ForgeWorktreeState } from '../src/index.ts'
+import type { Config, ForgeLocalDiff, ForgeLocalWriteFile, ForgePanelState, ForgeSessionWorktree, ForgeWorktreeState } from '../src/index.ts'
 import { GitOutputTooLarge } from '../src/git.ts'
 import { WORKTREE_RECORD } from '../src/worktree.ts'
 import { missingWorktree } from '../src/panel.ts'
@@ -17,6 +18,7 @@ import {
 } from './harness.ts'
 import type { Bench, BenchOptions, Follower } from './harness.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { checkpointRowsOf, createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 
 const cleanups: (() => Promise<void>)[] = []
 
@@ -545,6 +547,49 @@ describe('forgePanel local changes', () => {
     await expect(opened.ctx.forgePanel.localText(opened.session, { kind: 'unstaged' }, 'tracked.txt', signal)).resolves.toBe('initial\nmore\n')
   })
 
+  it('writes the checkout of a read-only Session, reports a stale write by code, and measures the branch scope again', async () => {
+    const { repo } = await project()
+    await withDefaultBranch(repo)
+    await writeFile(join(repo, 'tracked.txt'), 'initial\nmore\n')
+    await writeFile(join(repo, 'notes.md'), 'hello\n')
+    const opened = await open(repo)
+    // The access mode bounds the Agent; the write is the caller's own.
+    setSandboxMode(opened.session, 'read-only')
+    const follower = reader(opened)
+    await follower.until(state => state.local?.files.length === 2)
+    const { files } = await opened.ctx.forgePanel.localDiff(opened.session, { kind: 'unstaged' }, signal)
+    const [tracked] = files.map(file => ({ path: file.path, digest: file.digest })) as [ForgeLocalWriteFile]
+
+    await expect(opened.ctx.forgePanel.localWrite(opened.session, { kind: 'stage', files: [{ ...tracked, digest: 'other' }] }, signal))
+      .rejects.toMatchObject({ code: 'forgePanel/local-stale', message: 'tracked.txt changed since it was read' })
+    await expect(opened.ctx.forgePanel.localWrite(opened.session, { kind: 'unstage', paths: ['../outside'] }, signal))
+      .rejects.toThrow('is not a path inside the checkout')
+
+    const { undo } = await opened.ctx.forgePanel.localWrite(opened.session, { kind: 'stage', files: [tracked] }, signal)
+    expect(undo).toMatch(/^[0-9a-f]{40}$/)
+    await expect(opened.ctx.forgePanel.localDiff(opened.session, { kind: 'staged' }, signal)).resolves.toMatchObject({ files: [{ path: 'tracked.txt' }] })
+    await opened.ctx.forgePanel.localWrite(opened.session, { kind: 'unstage', paths: ['tracked.txt'] }, signal)
+
+    // The write is the only cause of the inspection that measures the restored file away.
+    await expect(opened.ctx.forgePanel.localWrite(opened.session, { kind: 'restore', files: [tracked] }, signal)).resolves.toEqual({ undo: null })
+    await expect(follower.until(state => state.local?.files.length === 1)).resolves.toMatchObject({ local: { files: [{ path: 'notes.md' }] } })
+  })
+
+  it('reports a deleted file whose path holds a directory by code', async () => {
+    const { repo } = await project()
+    await withDefaultBranch(repo)
+    await rm(join(repo, 'tracked.txt'))
+    await mkdir(join(repo, 'tracked.txt'))
+    await writeFile(join(repo, 'tracked.txt', 'inner.md'), 'inner\n')
+    const opened = await open(repo)
+    const { files } = await opened.ctx.forgePanel.localDiff(opened.session, { kind: 'unstaged' }, signal)
+    const deleted = files.filter(file => file.path === 'tracked.txt').map(file => ({ path: file.path, digest: file.digest }))
+
+    await expect(opened.ctx.forgePanel.localWrite(opened.session, { kind: 'restore', files: deleted }, signal))
+      .rejects.toMatchObject({ code: 'forgePanel/local-path-replaced', message: 'tracked.txt is a directory now; stage or restore the files in it instead' })
+    await expect(access(join(repo, 'tracked.txt', 'inner.md'))).resolves.toBeUndefined()
+  })
+
   it('compares the branch scope with a chosen base branch and lists the branches it can choose', async () => {
     const { repo } = await project()
     await withDefaultBranch(repo)
@@ -560,7 +605,7 @@ describe('forgePanel local changes', () => {
     expect([automatic.base, paths(automatic)]).toEqual(['origin/main', ['feature.txt', 'notes.md']])
     const chosen = await opened.ctx.forgePanel.localDiff(opened.session, { kind: 'branch', base: 'refs/heads/topic', commits: null }, signal)
     expect([chosen.base, paths(chosen)]).toEqual(['topic', ['notes.md']])
-    await expect(opened.ctx.forgePanel.diffBases(opened.session, '', signal)).resolves.toEqual({
+    await expect(opened.ctx.forgePanel.diffBases(opened.session, null, '', signal)).resolves.toEqual({
       automatic: { name: 'origin/main', worktree: false },
       remote: [{ ref: 'refs/remotes/origin/main', name: 'origin/main' }],
       local: [{ ref: 'refs/heads/topic', name: 'topic' }],
@@ -569,7 +614,7 @@ describe('forgePanel local changes', () => {
       .rejects.toMatchObject({ code: 'forgePanel/base-missing' })
 
     const outside = await open(await plain())
-    await expect(outside.ctx.forgePanel.diffBases(outside.session, '', signal)).rejects.toMatchObject({ code: 'forgePanel/not-a-checkout' })
+    await expect(outside.ctx.forgePanel.diffBases(outside.session, null, '', signal)).rejects.toMatchObject({ code: 'forgePanel/not-a-checkout' })
   })
 
   it('lists the commits of the branch scope and reads chosen ones', async () => {
@@ -584,10 +629,10 @@ describe('forgePanel local changes', () => {
     await writeFile(join(repo, 'notes.md'), 'hello\n')
     const opened = await open(repo, { maxCommits: 2 })
 
-    const listed = await opened.ctx.forgePanel.localCommits(opened.session, null, signal)
+    const listed = await opened.ctx.forgePanel.localCommits(opened.session, null, null, signal)
     expect(listed).toMatchObject({ truncated: true, headSha: await git(repo, 'rev-parse', 'HEAD') })
     expect(listed.commits.map(commit => commit.title)).toEqual(['two', 'three'])
-    await expect(opened.ctx.forgePanel.localCommits(opened.session, 'refs/heads/topic', signal))
+    await expect(opened.ctx.forgePanel.localCommits(opened.session, null, 'refs/heads/topic', signal))
       .resolves.toMatchObject({ truncated: false, commits: [{ title: 'three' }] })
     const [two, three] = listed.commits.map(commit => commit.sha)
     const chosen = await opened.ctx.forgePanel.localDiff(opened.session,
@@ -598,7 +643,7 @@ describe('forgePanel local changes', () => {
     await expect(opened.ctx.forgePanel.localDiff(opened.session,
       { kind: 'branch', base: 'refs/heads/topic', commits: { from: two ?? '', to: three ?? '' } }, signal))
       .rejects.toMatchObject({ code: 'forgePanel/commits-missing' })
-    await expect(opened.ctx.forgePanel.localCommits(opened.session, 'refs/heads/gone', signal)).rejects.toMatchObject({ code: 'forgePanel/base-missing' })
+    await expect(opened.ctx.forgePanel.localCommits(opened.session, null, 'refs/heads/gone', signal)).rejects.toMatchObject({ code: 'forgePanel/base-missing' })
     // A merged side branch lists its commit beside the branch's own, so a run across them is refused.
     await git(repo, 'checkout', '--quiet', '-b', 'side', 'origin/main')
     await writeFile(join(repo, 'side.txt'), 'side\n')
@@ -614,9 +659,9 @@ describe('forgePanel local changes', () => {
 
     const unrelated = await project()
     const lonely = await open(unrelated.repo)
-    await expect(lonely.ctx.forgePanel.localCommits(lonely.session, null, signal)).rejects.toMatchObject({ code: 'forgePanel/no-fork-point' })
+    await expect(lonely.ctx.forgePanel.localCommits(lonely.session, null, null, signal)).rejects.toMatchObject({ code: 'forgePanel/no-fork-point' })
     const outside = await open(await plain())
-    await expect(outside.ctx.forgePanel.localCommits(outside.session, null, signal)).rejects.toMatchObject({ code: 'forgePanel/not-a-checkout' })
+    await expect(outside.ctx.forgePanel.localCommits(outside.session, null, null, signal)).rejects.toMatchObject({ code: 'forgePanel/not-a-checkout' })
   })
 
   it('lists more refs than other Git output may print, up to maxDiffBytes', async () => {
@@ -627,13 +672,13 @@ describe('forgePanel local changes', () => {
     expect(listing.length).toBeGreaterThan(1024)
 
     const limited = await open(repo, { maxOutputBytes: 1024, maxBranches: 3 })
-    await expect(limited.ctx.forgePanel.diffBases(limited.session, '', signal)).resolves.toMatchObject({ remote: { length: 3 } })
-    await expect(limited.ctx.forgePanel.diffBases(limited.session, 'name-39', signal)).resolves.toMatchObject({
+    await expect(limited.ctx.forgePanel.diffBases(limited.session, null, '', signal)).resolves.toMatchObject({ remote: { length: 3 } })
+    await expect(limited.ctx.forgePanel.diffBases(limited.session, null, 'name-39', signal)).resolves.toMatchObject({
       remote: [{ name: 'origin/a-long-branch-name-39' }],
     })
 
     const refused = await open(repo, { maxOutputBytes: 1024, maxDiffBytes: 1024 })
-    await expect(refused.ctx.forgePanel.diffBases(refused.session, '', signal)).rejects.toBeInstanceOf(GitOutputTooLarge)
+    await expect(refused.ctx.forgePanel.diffBases(refused.session, null, '', signal)).rejects.toBeInstanceOf(GitOutputTooLarge)
   })
 
   it('reports a directory outside a checkout, a branch without a fork point, and a diff over the limit', async () => {
@@ -729,7 +774,7 @@ describe('forgePanel change request diffs', () => {
     await expect(paths()).resolves.toEqual(['src/a.ts'])
     opened.provider.patches.set(7, PATCH.replaceAll('src/a.ts', 'src/b.ts'))
     await expect(paths()).resolves.toEqual(['src/a.ts'])
-    const other = opened.ctx.sessions.create(brandString<SessionId>('forge-panel-other'), { meta: { cwd: repo } })
+    const other = await createLiveSession(opened.ctx, { id: brandString<SessionId>('forge-panel-other'), meta: { cwd: repo } })
     opened.ctx.forgeSession.track(other, pullUrl(7))
     await expect(paths(other)).resolves.toEqual(['src/a.ts'])
     expect(opened.provider.diffs).toEqual([7, 7])
@@ -852,6 +897,47 @@ describe('forgePanel change request diffs', () => {
     await expect(opened.ctx.forgePanel.changeRequestCommits(opened.session, pullUrl(7), signal)).resolves.toBeNull()
     await expect(read(2, 3)).rejects.toMatchObject({ code: 'forgePanel/diff-failed', message: 'The code host provider does not read commits' })
     await expect(opened.ctx.forgePanel.changeRequestCommits(opened.session, pullUrl(9), signal)).rejects.toMatchObject({ code: 'forgePanel/not-bound' })
+  })
+
+  it('reads a change request up to a commit from the merge base of its base commit, whether or not it lists the commit', async () => {
+    const { repo } = await project()
+    const opened = await open(repo)
+    const sha = (n: number): string => String(n).repeat(40)
+    const [BASE, FORK, GONE] = [sha(4), sha(5), sha(6)]
+    opened.provider.overrides.set(7, { baseSha: BASE })
+    const mergeBase = vi.fn<(ref: unknown, base: string, head: string, signal: AbortSignal) => Promise<string | ForgeFailure>>(
+      async () => FORK)
+    Object.assign(opened.provider, { mergeBase })
+    // No commit list holds the commit: its branch was rewritten after the commit was reviewed.
+    opened.provider.comparisons.set(`${FORK}..${GONE}`, PATCH)
+    opened.provider.texts.set(`${GONE}:.gitattributes`, 'src/** linguist-generated\n')
+    shellTurn(opened.session, 1, [{ callId: 'create', command: 'gh pr create --fill', output: `${pullUrl(7)}\n` }])
+    shellTurn(opened.session, 2, [{ callId: 'other', command: 'gh pr create --fill', output: `${pullUrl(8)}\n` }])
+    await reader(opened).until(state => polled(state, pullUrl(7)) && polled(state, pullUrl(8)))
+    const read = (upTo: string, number = 7) => opened.ctx.forgePanel.changeRequestDiff(opened.session, pullUrl(number), { upTo }, signal)
+
+    await expect(read(GONE)).resolves.toEqual({
+      headSha: GONE, localAhead: null, fileUrls: { 'src/a.ts': `${pullUrl(7)}/files/${GONE}/src/a.ts` },
+      files: [expect.objectContaining({ path: 'src/a.ts', layer: 'test' })],
+    })
+    expect(mergeBase).toHaveBeenCalledWith(expect.objectContaining({ number: 7 }), BASE, GONE, expect.any(AbortSignal))
+    expect(opened.provider.diffs).toEqual([])
+    // The review page reads the same changes without a Session.
+    await expect(opened.ctx.forgePanel.reviewDiff(pullUrl(7), { upTo: GONE }, signal)).resolves.toMatchObject({ headSha: GONE })
+    await expect(read('4f0ed34')).rejects.toMatchObject({ code: 'forgePanel/commits-missing' })
+    // A host without the commit answers not found to the comparison, or already to the merge base read.
+    await expect(read(sha(9))).rejects.toMatchObject({ code: 'forgePanel/commits-missing', message: `no comparison ${FORK}..${sha(9)}` })
+    mergeBase.mockResolvedValueOnce({ code: 'not-found', message: 'no such commit' })
+    await expect(read(sha(9))).rejects.toMatchObject({ code: 'forgePanel/commits-missing', message: 'no such commit' })
+    // Any other refusal of either read may pass, so the commit is not reported missing.
+    mergeBase.mockResolvedValueOnce({ code: 'unsupported', message: 'no merge bases' })
+    await expect(read(GONE)).rejects.toMatchObject({ code: 'forgePanel/diff-failed', message: 'no merge bases' })
+    opened.provider.comparisons.set(`${FORK}..${sha(9)}`, { code: 'unavailable', message: 'down' })
+    await expect(read(sha(9))).rejects.toMatchObject({ code: 'forgePanel/diff-failed', message: 'down' })
+    // A status without a base commit has nothing to compare the commit with.
+    await expect(read(GONE, 8)).rejects.toMatchObject({
+      code: 'forgePanel/diff-failed', message: 'The code host provider reports no base commit to compare from',
+    })
   })
 
   it('never labels a diff read after a push with the head of the earlier status', async () => {
@@ -1907,7 +1993,7 @@ describe('forgePanel leaving a worktree', () => {
     const opened = await open(repo, {}, { worktrees: true })
     await expect(opened.ctx.forgePanel.continueInProject(opened.session, signal)).rejects.toMatchObject({ code: 'forgePanel/no-worktree' })
     const created = await startInWorktree(opened)
-    const unloaded = opened.ctx.sessions.create(brandString<SessionId>('forge-panel-unloaded'), { meta: { cwd: created.path } })
+    const unloaded = await createLiveSession(opened.ctx, { id: brandString<SessionId>('forge-panel-unloaded'), meta: { cwd: created.path } })
     recordWorktree(unloaded, created)
     const release = occupy(opened)
 
@@ -1957,17 +2043,6 @@ describe('forgePanel actions', () => {
     await opened.ctx.forgePanel.dismiss(opened.session, pullUrl(9), signal)
 
     await expect(follower.next(state => state.changeRequests.length === 0)).resolves.toBeDefined()
-  })
-
-  it('reads a served URL as its canonical change request URL without binding it, and any other URL as none', async () => {
-    const { repo } = await project()
-    const opened = await open(repo)
-    const follower = reader(opened)
-    await follower.until(ready)
-
-    expect(await opened.ctx.forgePanel.recognize(pullUrl(9), signal)).toBe(pullUrl(9))
-    expect(await opened.ctx.forgePanel.recognize('https://elsewhere.test/a/b/pull/1', signal)).toBeNull()
-    expect(opened.ctx.forgeSession.changeRequests(opened.session)).toEqual([])
   })
 
   it('refreshes the checkout, sign-in state, and change requests of a followed Session only', async () => {
@@ -2337,7 +2412,6 @@ describe('forgePanel actions', () => {
     controller.abort(new Error('closed'))
 
     await expect(opened.ctx.forgePanel.track(opened.session, pullUrl(1), controller.signal)).rejects.toThrow('closed')
-    await expect(opened.ctx.forgePanel.recognize(pullUrl(1), controller.signal)).rejects.toThrow('closed')
     await expect(opened.ctx.forgePanel.dismiss(opened.session, pullUrl(1), controller.signal)).rejects.toThrow('closed')
     await expect(opened.ctx.forgePanel.refresh(opened.session.id, controller.signal)).rejects.toThrow('closed')
     await expect(opened.ctx.forgePanel.localDiff(opened.session, { kind: 'unstaged' }, controller.signal)).rejects.toThrow('closed')
@@ -2362,13 +2436,13 @@ describe('forgePanel lifecycle', () => {
     const opened = await open(repo, {}, { worktrees: true })
     await opened.ctx.forgePanel.requestWorktree(opened.session, null, null, signal)
     const proposed = prompt('go')
-    const row = opened.ctx.sessionProjections.checkpoint(opened.session).forgeWorktree
+    const row = checkpointRowsOf(opened.ctx, opened.session).forgeWorktree
 
     await opened.panel.dispose()
 
     expect(opened.ctx.get('forgePanel')).toBeUndefined()
-    expect(opened.ctx.sessionProjections.checkpoint(opened.session)).toHaveProperty('forgeWorktree', row)
-    expect(opened.ctx.sessionProjections.checkpoint(opened.ctx.sessions.create())).not.toHaveProperty('forgeWorktree')
+    expect(checkpointRowsOf(opened.ctx, opened.session)).toHaveProperty('forgeWorktree', row)
+    expect(checkpointRowsOf(opened.ctx, await createLiveSession(opened.ctx, { id: brandString<SessionId>('forge-panel-after-unload') }))).not.toHaveProperty('forgeWorktree')
     sendPrompt(opened.agent, 'go')
     await expect(proposeStep(opened.ctx, opened.agent, { turn: 1, step: 1, messages: [proposed] })).resolves.toEqual({ kind: 'enter', messages: [proposed] })
     expect(opened.ctx.workingDirectory.get(opened.session)).toBe(repo)
@@ -2377,7 +2451,7 @@ describe('forgePanel lifecycle', () => {
 
     await opened.ctx.plugin(ForgePanelController, {})
 
-    expect(opened.ctx.sessionProjections.checkpoint(opened.session).forgeWorktree?.val)
+    expect(checkpointRowsOf(opened.ctx, opened.session).forgeWorktree?.val)
       .toEqual({ request: { from: null, name: null }, created: null, locked: false, stepped: false, cwd: repo, restoring: false })
   })
 })

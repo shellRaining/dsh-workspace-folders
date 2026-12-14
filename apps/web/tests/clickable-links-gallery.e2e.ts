@@ -3,8 +3,7 @@
 // styles. One fixture turn produces:
 // - prose: Markdown link, reference-style link, mailto link, inline-code URL,
 //   produced-file mention, a known-site link carrying that site's own leading
-//   mark, pull and merge request URLs drawn as references beside one whose
-//   text the author wrote, plus inert contrasts (ambiguous basename, unwritten
+//   mark, plus inert contrasts (ambiguous basename, unwritten
 //   file, command code, URL-with-flags code, javascript: destination,
 //   footnote superscript, remote image, fenced code block with its copy chrome)
 // - artifacts: seven produced files (chips overflow into the "+N" remainder
@@ -16,7 +15,7 @@
 //   grep card's fold-only file headers, a failing bash card's exit status, and
 //   a generic tool card's IN/OUT surfaces.
 // Image thumbnails and subagent rows stay out: the first needs real attachment
-// bytes (image-display.expected.e2e.ts owns that route) and the second needs a
+// bytes (image-display.expected.client.e2e.ts owns that route) and the second needs a
 // child session (subagent-conversation owns it).
 import { fileURLToPath } from 'node:url'
 import type { Browser, Page } from 'playwright'
@@ -24,7 +23,8 @@ import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it, onTestFailed } from 'vitest'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { type ToolCallId, createAssistantMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
-import { SESSION_FORMAT_VERSION, Session, type SessionId } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { openSyntheticSession } from './synthetic-session.ts'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type {} from '@deepseek-ai/dsh-session-title'
 import {
@@ -62,9 +62,6 @@ const FETCH_URL = 'https://docs.example.test/tokens'
 // A mapped host, so the prose pins that the leading glyph is the site's mark
 // rather than the globe the unmapped docs host keeps.
 const REPO_URL = 'https://github.com/example/link-gallery'
-/** Change request overview URLs written as themselves, which draw as references. */
-const PULL_URL = `${REPO_URL}/pull/12`
-const MERGE_URL = 'https://gitlab.com/example/link-gallery/-/merge_requests/3'
 
 /** One-part text content for a built message. */
 function text(value: string): { type: 'text'; text: string }[] {
@@ -214,8 +211,9 @@ const CALLS: GalleryCall[] = [
  * @param imageUrl - scaffold-hosted image the prose embeds (kept same-origin so
  *   the tripwire stays clean; the varying origin is tokenized in the golden).
  */
-function galleryFixture(imageUrl: string): string {
-  const session = Session.create(brandString<SessionId>('clickable-links-gallery-source'))
+async function galleryFixture(imageUrl: string): Promise<string> {
+  await using fixture = await openSyntheticSession('clickable-links-gallery-source')
+  const { session } = fixture
   session.append('turn/start', { turn: 1 })
   const user = session.append('user/message', createUserMessage({
     content: text('Assemble the link gallery: write the report and styles, inspect the sources, and summarize.'),
@@ -282,8 +280,6 @@ function galleryFixture(imageUrl: string): string {
         '',
         `Upstream: [the repository](${REPO_URL}).`,
         '',
-        `Change requests: ${PULL_URL}, ${MERGE_URL}, and [the same pull request](${PULL_URL}).`,
-        '',
         `Inert contrasts: \`curl ${API_URL}\`, \`javascript:alert(1)\`, and \`pnpm run build\`.`,
         '',
         'Wrote `report.html` plus two `style.css` copies; `notes.md` untouched.',
@@ -334,10 +330,10 @@ describe('web e2e: clickable links gallery', () => {
   beforeAll(async () => {
     scaffold = await launchWebScaffold({ extraOverlayPath: OVERLAY })
     imageUrl = new URL('/favicon.svg', scaffold.baseUrl).toString()
-    await seedSession(scaffold, galleryFixture(imageUrl), SEED_ID, undefined, { createdAt: GALLERY_TIME })
+    await seedSession(scaffold, await galleryFixture(imageUrl), SEED_ID, undefined, { createdAt: GALLERY_TIME })
     browser = await chromium.launch()
     page = await newEnglishPage(browser)
-    await page.context().route(/https?:\/\/(docs\.example\.test|github\.com\/example\/link-gallery)\/.*/u, async route => route.fulfill({
+    await page.context().route(/https?:\/\/docs\.example\.test\/.*/u, async route => route.fulfill({
       contentType: 'text/html',
       body: `<h1>${new URL(route.request().url()).pathname}</h1>`,
     }))
@@ -401,7 +397,7 @@ describe('web e2e: clickable links gallery', () => {
       { description: 'Run the lint gate', long: false },
       { description: LONG_COMMAND_DESCRIPTION, long: true },
     ].map(({ description, long }) => ({
-      row: page.locator('[data-sample="bash"]').filter({ hasText: description }),
+      row: page.locator('[data-sample="bash"] [data-disclosure-row]').filter({ hasText: description }),
       long,
     }))
     try {
@@ -412,10 +408,10 @@ describe('web e2e: clickable links gallery', () => {
           const exitBadge = row.getByText('exit code 1', { exact: true })
           await exitBadge.waitFor()
           for (const width of ['760px', '260px']) {
-            await row.evaluate((element, value) => { element.style.width = value }, width)
+            await row.evaluate((element, value) => { element.closest<HTMLElement>('[data-sample]')!.style.width = value }, width)
             const geometry = await exitBadge.evaluate((badge) => {
               const description = badge.previousElementSibling!
-              const row = badge.closest('[data-sample]')!
+              const row = badge.closest('[data-disclosure-row]')!
               const textRect = description.getBoundingClientRect()
               const badgeRect = badge.getBoundingClientRect()
               const rowRect = row.getBoundingClientRect()
@@ -427,6 +423,7 @@ describe('web e2e: clickable links gallery', () => {
                 ellipsis: getComputedStyle(description).textOverflow === 'ellipsis',
                 singleLine: Math.abs(rowRect.height - textRect.height) < 1,
                 height: rowRect.height,
+                rowWidth: rowRect.width,
                 gap: badgeRect.left - textRect.right,
               }
             })
@@ -436,6 +433,7 @@ describe('web e2e: clickable links gallery', () => {
             expect(geometry.inline, context).toBe(true)
             expect(geometry.singleLine, context).toBe(true)
             expect(geometry.height, context).toBeCloseTo(24, 0)
+            expect(geometry.rowWidth, context).toBeCloseTo(Number.parseFloat(width), 0)
             if (long || width === '760px') expect(geometry.truncated, context).toBe(long)
             expect(geometry.ellipsis, context).toBe(true)
             expect(geometry.gap, context).toBeCloseTo(8, 0)
@@ -443,7 +441,7 @@ describe('web e2e: clickable links gallery', () => {
         }
       }
     } finally {
-      for (const { row } of failedCommands) await row.evaluate((element) => { element.style.width = '' })
+      for (const { row } of failedCommands) await row.evaluate((element) => { element.closest<HTMLElement>('[data-sample]')!.style.width = '' })
       await page.emulateMedia({ colorScheme: null })
     }
     // Clicking the collapsed summary link opens the page without expanding the row.
@@ -474,7 +472,7 @@ describe('web e2e: clickable links gallery', () => {
     }
     const noExitCommand = page.locator('[data-sample="bash"]').filter({ hasText: 'Build the site' })
     expect(await noExitCommand.getAttribute('data-state')).toBe('error')
-    expect(await noExitCommand.getByText('no exit code', { exact: true }).count()).toBe(1)
+    expect(await noExitCommand.locator('[data-disclosure-row]').getByText('no exit code', { exact: true }).count()).toBe(1)
     const noExitTerminal = page.locator('[data-terminal]').filter({ hasText: 'pnpm run build' })
     expect(await noExitTerminal.getByText('no exit code', { exact: true }).count()).toBe(1)
     expect(await noExitTerminal.getByText('[timed out after 100ms]', { exact: true }).count()).toBe(1)
@@ -527,14 +525,6 @@ describe('web e2e: clickable links gallery', () => {
     const repoMark = await repoLink.locator('svg path').first().getAttribute('d')
     const globeMark = await guideLink.locator('svg path').first().getAttribute('d')
     expect(repoMark).not.toBe(globeMark)
-    // Pull and merge request URLs written as themselves read as references titled with the URL, under the site's mark;
-    // a link whose text the author wrote keeps it.
-    const pullLinks = markdown.locator(`a[href="${PULL_URL}"]`)
-    expect(await pullLinks.evaluateAll(links => links.map(link => [link.textContent, link.getAttribute('title')])))
-      .toEqual([['example/link-gallery#12', PULL_URL], ['the same pull request', null]])
-    const mergeLink = markdown.locator(`a[href="${MERGE_URL}"]`)
-    expect([await mergeLink.textContent(), await mergeLink.getAttribute('title')]).toEqual(['example/link-gallery!3', MERGE_URL])
-    expect(await pullLinks.first().locator('svg path').first().getAttribute('d')).toBe(repoMark)
     await guideLink.hover()
     expect(await styleOf(guideLink, 'text-decoration-line')).toBe('underline')
     expect(await styleOf(guideLink, 'text-decoration-style')).toBe('dotted')
@@ -548,8 +538,6 @@ describe('web e2e: clickable links gallery', () => {
     await guideLink.click()
     const browserAddress = page.locator('[data-rightbar-col]').getByRole('textbox', { name: 'Enter an HTTP(S) address' })
     await expect.poll(() => browserAddress.inputValue()).toBe(GUIDE_URL)
-    await pullLinks.first().click()
-    await expect.poll(() => browserAddress.inputValue()).toBe(PULL_URL)
     await markdown.locator(`a[href="${HTTP_URL}"]`).click()
     await expect.poll(() => browserAddress.inputValue()).toBe(HTTP_URL)
 

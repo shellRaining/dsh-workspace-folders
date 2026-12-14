@@ -7,7 +7,7 @@ import { EMPTY_CONVERSATION_SNAPSHOT } from '@deepseek-ai/dsh-client-ui-conversa
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { MainPanelId, PanelInfo } from '@deepseek-ai/dsh-client-ui-layout/client'
-import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import {
   allowAllAccess,
@@ -22,7 +22,7 @@ import {
 const originalLanguages = [...navigator.languages]
 const originalLanguage = navigator.language
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface SlotMap {
     'trt.panel-info': { kind: 'keyed'; scope: 'root'; owner: { label: string } }
   }
@@ -71,24 +71,26 @@ describe('fixture helpers', () => {
 
   it('retracts default root sources without removing their live replacements', async () => {
     const runtime = await SlotTestRuntime.create()
-    const hooks = { workspaces: runtime.workspaces.list, panelInfo: runtime.panelInfo }
+    const hooks = { workspaces: runtime.workspaces.list, panelInfo: runtime.panelInfo, theme: runtime.theme }
     const props = responsiveHooks()
     let releaseReplacement: (() => void) | undefined
     try {
       expect(runtime.ctx.get('uiResponsive')).toBeDefined()
       runtime.releaseWorkspaceSource()
       runtime.releasePanelInfoSource()
+      runtime.releaseThemeSource()
       await runtime.releaseResponsiveSource()
       expect(runtime.ctx.get('uiResponsive')).toBeUndefined()
-      releaseReplacement = runtime.slots.provideRoot({ hooks, props })
+      releaseReplacement = runtime.slots.provideRoot({ hooks, props: { useMediaQuery: props.useMediaQuery, useMobile: props.useMobile } })
       runtime.releaseWorkspaceSource()
       runtime.releasePanelInfoSource()
+      runtime.releaseThemeSource()
       await runtime.releaseResponsiveSource()
-      for (const key of ['workspaces', 'panelInfo'] as const) {
+      for (const key of ['workspaces', 'panelInfo', 'theme'] as const) {
         expect(() => runtime.slots.provideRoot({ hooks: { [key]: hooks[key] } }))
           .toThrow(`duplicate root standard hook '${key}'`)
       }
-      for (const key of ['useMediaQuery', 'useMobile'] as const) {
+      for (const key of ['useMediaQuery', 'useMobile', 'useDocumentPortal', 'useDocumentViewport'] as const) {
         expect(() => runtime.slots.provideRoot({ props: { [key]: props[key] } }))
           .toThrow(`duplicate root standard prop '${key}'`)
       }
@@ -97,6 +99,7 @@ describe('fixture helpers', () => {
         releaseReplacement?.()
         runtime.releaseWorkspaceSource()
         runtime.releasePanelInfoSource()
+        runtime.releaseThemeSource()
         await runtime.releaseResponsiveSource()
       } finally {
         await runtime.dispose()
@@ -120,10 +123,13 @@ describe('fixture helpers', () => {
       expect(view.container.textContent).toBe('next:custom')
       const replacement = createSnapshotStore<PanelInfo>({ activePanelId: null })
       await act(async () => {
-        runtime.releasePanelInfoSource()
         await runtime.mount({
           inject: ['slots'],
-          apply(ctx) { ctx.slots.provideRoot({ hooks: { panelInfo: replacement } }) },
+          // Release and replace in one step: a render between them would find no usePanelInfo.
+          apply(ctx) {
+            runtime.releasePanelInfoSource()
+            ctx.slots.provideRoot({ hooks: { panelInfo: replacement } })
+          },
         })
       })
       expect(view.container.textContent).toBe('next:conversation')
@@ -132,23 +138,35 @@ describe('fixture helpers', () => {
     }
   })
 
-  it('answers responsive Hooks as a desktop where no query matches unless a spec fixes other answers', async () => {
+  it('supplies fixed, replaceable answers for hand-built responsive props', () => {
     const defaults = responsiveHooks()
     expect(defaults.useMediaQuery('(max-width: 640px)')).toBe(false)
     expect(defaults.useMobile()).toBe(false)
-    const fixed = responsiveHooks({ mobile: true, matches: query => query === '(hover: none)' })
+    expect(defaults.useDocumentPortal()).toBe(defaults.useDocumentPortal())
+    expect(defaults.useDocumentViewport()).toBe(defaults.useDocumentViewport())
+    const portal = () => <aside />
+    const viewport = { width: 390, height: 844 }
+    const fixed = responsiveHooks({ mobile: true, matches: query => query === '(hover: none)', portal, viewport })
     expect(fixed.useMobile()).toBe(true)
     expect(fixed.useMediaQuery('(hover: none)')).toBe(true)
     expect(fixed.useMediaQuery('(max-width: 640px)')).toBe(false)
+    expect(fixed.useDocumentPortal()).toBe(portal)
+    expect(fixed.useDocumentViewport()).toBe(viewport)
+  })
+
+  it('keeps the document props available without the responsive service', async () => {
     const runtime = await SlotTestRuntime.create()
     try {
+      await runtime.releaseResponsiveSource()
       await runtime.declare({ 'trt.panel-info': { kind: 'keyed', scope: 'root' } })
-      runtime.slots.register({ name: 'trt.panel-info', key: 'uiResponsive' },
-        ({ useMediaQuery, useMobile }: PropsRuntime<'trt.panel-info'>) => (
-          <span>{String(useMediaQuery('(hover: none)'))}/{String(useMobile())}</span>
-        ))
-      const view = runtime.renderSlot('trt.panel-info', { label: 'uiResponsive' }, { entryKey: 'uiResponsive' })
-      expect(view.container.textContent).toBe('false/false')
+      runtime.slots.register({ name: 'trt.panel-info', key: 'document' },
+        ({ useDocumentPortal, useDocumentViewport }: PropsRuntime<'trt.panel-info'>) => {
+          const Portal = useDocumentPortal()
+          const { width, height } = useDocumentViewport()
+          return <Portal><span>{width}×{height}</span></Portal>
+        })
+      const view = runtime.renderSlot('trt.panel-info', { label: 'document' }, { entryKey: 'document' })
+      expect(view.container.textContent).toBe('1024×768')
     } finally {
       await runtime.dispose()
     }

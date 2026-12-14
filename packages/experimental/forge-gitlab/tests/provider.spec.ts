@@ -1,6 +1,7 @@
 import { changeRequestKey } from '@deepseek-ai/dsh-experimental-forge'
 import type { ChangeRequestSnapshot, ForgeFailure, ForgeReviewData } from '@deepseek-ai/dsh-experimental-forge'
 import { describe, expect, it } from 'vitest'
+import { GlabMissingError } from '../src/glab.ts'
 import type { GlabOutput } from '../src/glab.ts'
 import { GitLabProvider } from '../src/provider.ts'
 import type { GitLabLimits } from '../src/provider.ts'
@@ -240,6 +241,8 @@ describe('GitLab provider lookups and readiness', () => {
     await expect(provider(() => output('', 1, 'glab: dial tcp: lookup failed')).subject.readiness(HOST, signal))
       .resolves.toEqual({ state: 'unavailable', message: 'dial tcp: lookup failed', signIn: null })
     await expect(provider(() => json({})).subject.readiness('elsewhere.test', signal)).resolves.toMatchObject({ state: 'unavailable', signIn: null })
+    await expect(provider(() => { throw new GlabMissingError('glab was not found: glab') }).subject.readiness(HOST, signal))
+      .resolves.toEqual({ state: 'tool-missing', message: 'glab was not found: glab', signIn: null })
   })
 })
 
@@ -249,6 +252,27 @@ describe('GitLab provider actions', () => {
     await expect(subject.markReady(merge(6), signal)).resolves.toBeUndefined()
     expect(calls[0]?.args).toEqual(['api', '--hostname', HOST, 'graphql', '--input', '-', '-H', 'Content-Type: application/json'])
     expect(sent(calls[0]).variables).toEqual({ path: 'group/sub/app', iid: '6' })
+  })
+
+  it.each([
+    ['draft', 'mergeRequestSetDraft', 'draft: true'],
+    ['close', 'mergeRequestUpdate', 'state: CLOSED'],
+    ['reopen', 'mergeRequestUpdate', 'state: OPEN'],
+  ] as const)('makes the change of state %s through the %s mutation', async (change, mutation, input) => {
+    const { subject, calls } = provider(() => json({ data: { [mutation]: { errors: [] } } }))
+    await expect(subject.changeState(merge(6), change, signal)).resolves.toBeUndefined()
+    expect(sent(calls[0])).toEqual({
+      query: `mutation($path: ID!, $iid: String!) { ${mutation}(input: { projectPath: $path, iid: $iid, ${input} }) { errors } }`,
+      variables: { path: 'group/sub/app', iid: '6' },
+    })
+  })
+
+  it('reports a change of state GitLab did not take, and refuses an unserved host', async () => {
+    const refused = json({ data: { mergeRequestUpdate: { errors: ['Cannot close a merged merge request'] } } })
+    await expect(provider(() => refused).subject.changeState(merge(6), 'close', signal))
+      .resolves.toEqual({ code: 'failed', message: 'Cannot close a merged merge request' })
+    await expect(provider(() => json({})).subject.changeState(merge(6, { ...app, host: 'elsewhere.test' }), 'close', signal))
+      .resolves.toMatchObject({ code: 'failed' })
   })
 
   it.each([
@@ -596,8 +620,10 @@ function counted(call: GlabCall): Record<string, unknown> {
 }
 
 describe('GitLab provider viewer lists, descriptions, and activity', () => {
-  const involved = { host: HOST, filter: 'involved', repository: null, limit: 20 } as const
+  const involved = { host: HOST, filter: 'involved', repository: null, limit: 20, state: 'open', order: 'updated', author: null } as const
   const counts = (reviewed: number) => new Map([['review-requested', 2], ['authored', 2], ['involved', reviewed + 4]])
+  /** The page variables of {@link involved}: the open merge requests, most recently updated first. */
+  const opened = { state: 'opened', sort: 'UPDATED_DESC' }
 
   it('offers the three lists on every host it serves, up to GitLab\'s page of 100', () => {
     expect(provider(() => json({})).subject.viewer).toEqual({
@@ -626,7 +652,7 @@ describe('GitLab provider viewer lists, descriptions, and activity', () => {
     const { subject, calls } = provider((_path, call) => viewerAnswer(call, 'lin'))
     const authored = { ...involved, filter: 'authored', repository: { owner: 'group/sub', name: 'app' }, limit: 100 } as const
     await expect(subject.listForViewer(authored, signal)).resolves.toEqual({ viewer: 'lin', items: [], total: 0 })
-    expect(viewerRequests(calls)).toEqual([['authored', { first: 100, project: 'group/sub/app' }]])
+    expect(viewerRequests(calls)).toEqual([['authored', { first: 100, project: 'group/sub/app', ...opened }]])
   })
 
   it('reads the username once for the reads that name the user, and keeps it for later ones', async () => {
@@ -635,7 +661,7 @@ describe('GitLab provider viewer lists, descriptions, and activity', () => {
     await expect(subject.listForViewer(involved, signal)).resolves.toEqual({ viewer: 'lin', items: [], total: 0 })
     await expect(subject.countForViewer(HOST, signal)).resolves.toEqual(counts(1))
     expect(viewerRequests(calls)).toEqual([
-      ['name', {}], ['count', { me: 'lin' }], ['involved', { first: 20, project: null, me: 'lin' }], ['count', { me: 'lin' }],
+      ['name', {}], ['count', { me: 'lin' }], ['involved', { first: 20, project: null, ...opened, author: null, me: 'lin' }], ['count', { me: 'lin' }],
     ])
   })
 
@@ -645,7 +671,7 @@ describe('GitLab provider viewer lists, descriptions, and activity', () => {
     await expect(subject.countForViewer(HOST, signal)).resolves.toEqual(counts(1))
     await expect(subject.countForViewer('gitlab.com', signal)).resolves.toEqual(counts(10))
     expect(viewerRequests(calls)).toEqual([
-      ['review-requested', { first: 20, project: null }], ['count', { me: 'lin' }], ['name', {}], ['count', { me: 'zhou' }],
+      ['review-requested', { first: 20, project: null, ...opened, author: null }], ['count', { me: 'lin' }], ['name', {}], ['count', { me: 'zhou' }],
     ])
     expect(calls.map(call => call.args[3])).toEqual([HOST, HOST, 'gitlab.com', 'gitlab.com'])
   })
@@ -658,7 +684,7 @@ describe('GitLab provider viewer lists, descriptions, and activity', () => {
     await expect(subject.countForViewer(HOST, signal)).resolves.toEqual(counts(10))
     await expect(subject.listForViewer(involved, signal)).resolves.toMatchObject({ viewer: 'zhou' })
     expect(viewerRequests(calls).slice(2)).toEqual([
-      ['count', { me: 'lin' }], ['count', { me: 'zhou' }], ['involved', { first: 20, project: null, me: 'zhou' }],
+      ['count', { me: 'lin' }], ['count', { me: 'zhou' }], ['involved', { first: 20, project: null, ...opened, author: null, me: 'zhou' }],
     ])
   })
 
@@ -667,7 +693,7 @@ describe('GitLab provider viewer lists, descriptions, and activity', () => {
     const { subject, calls } = provider((_path, call) => viewerAnswer(call, users.shift() ?? 'chen'))
     await expect(subject.listForViewer(involved, signal)).resolves.toMatchObject({ viewer: 'wang' })
     expect(viewerRequests(calls)).toEqual([
-      ['name', {}], ['involved', { first: 20, project: null, me: 'lin' }], ['involved', { first: 20, project: null, me: 'zhou' }],
+      ['name', {}], ['involved', { first: 20, project: null, ...opened, author: null, me: 'lin' }], ['involved', { first: 20, project: null, ...opened, author: null, me: 'zhou' }],
     ])
   })
 
@@ -682,8 +708,8 @@ describe('GitLab provider viewer lists, descriptions, and activity', () => {
     user = null
     await expect(subject.listForViewer(involved, signal)).resolves.toEqual(signedOut)
     expect(viewerRequests(calls)).toEqual([
-      ['authored', { first: 20, project: null }], ['name', {}], ['name', {}], ['count', { me: 'lin' }],
-      ['involved', { first: 20, project: null, me: 'lin' }],
+      ['authored', { first: 20, project: null, ...opened }], ['name', {}], ['name', {}], ['count', { me: 'lin' }],
+      ['involved', { first: 20, project: null, ...opened, author: null, me: 'lin' }],
     ])
   })
 
@@ -716,6 +742,31 @@ describe('GitLab provider viewer lists, descriptions, and activity', () => {
       viewerCanComment: true,
     })
     expect(calls.map(call => pathOf(call.args))).toEqual(['graphql', `${mrPath(6)}/resource_state_events?per_page=100`])
+  })
+
+  it('names the commits of an activity in full from the commit listing, and keeps GitLab\'s abbreviations without one', async () => {
+    const pushed = { username: 'lin', avatarUrl: null, bot: false }
+    const notes = json({ data: { project: {
+      id: 'gid://gitlab/Project/278',
+      mergeRequest: { userPermissions: { createNote: false }, notes: { pageInfo: { hasPreviousPage: false }, nodes: [{
+        system: true, body: 'added 2 commits\n\n<ul><li>aaaaaaaa - Fix the parser</li><li>99999999 - Dropped by a later push</li></ul>',
+        createdAt: '2026-11-08T12:00:00Z', url: null, author: pushed, position: null, systemNoteMetadata: { action: 'commit' },
+      }] } },
+    } } })
+    const listing = `HTTP/1.1 200 OK\r\nX-Total: 1\r\n\r\n${JSON.stringify([
+      { id: sha('a'), parent_ids: [sha('b')], title: 'Fix the parser', author_name: 'Lin', authored_date: 'D' },
+    ])}`
+    const read = async (commits: GlabOutput) => {
+      const { subject, calls } = provider(path => path === 'graphql' ? notes : path.includes('/commits?') ? commits : json([]))
+      const activity = await subject.readActivity(merge(6), signal)
+      if ('code' in activity) throw new Error(activity.message)
+      return { names: activity.items.map(item => item.kind === 'commit' ? item.sha : item.kind), paths: calls.map(call => pathOf(call.args)) }
+    }
+    const named = await read(output(listing))
+    expect(named.names).toEqual([sha('a'), '99999999'])
+    expect(named.paths).toEqual(['graphql', `${mrPath(6)}/resource_state_events?per_page=100`, `${mrPath(6)}/commits?per_page=100&page=1`])
+    // A listing GitLab does not answer leaves the activity as its notes name it.
+    expect((await read(json({ message: '500 Internal Server Error' }))).names).toEqual(['aaaaaaaa', '99999999'])
   })
 })
 
