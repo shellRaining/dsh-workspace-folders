@@ -13,6 +13,9 @@
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/types/index.d.ts",
+  "imports": {
+    "#workspace-folders-remote": "./lib/typert.remote-client.js"
+  },
   "exports": {
     ".": {
       "types": "./lib/types/index.d.ts",
