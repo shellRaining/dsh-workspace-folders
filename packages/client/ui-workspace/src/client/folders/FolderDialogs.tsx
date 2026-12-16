@@ -1,22 +1,37 @@
-/** Folder create, rename, and delete dialogs, keyed by their captured request. */
+/** Folder create, rename, and delete dialogs, keyed by their captured request, and the key-sequence banner. */
 import { useCallback, useRef, useState, useSyncExternalStore } from 'react'
-import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Button, Modal, Toast } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { FOLDER_NAME_MAX_LENGTH, type WorkspaceFolder } from '../../folders/types.ts'
 import { FolderCallError, foldersOf, type FolderBrowserShare, type FolderDialogRequest } from './service.ts'
 import css from '../rows/WorkspaceBrowser.module.css'
 
 /**
- * Render the requested folder dialog, or nothing.
- * @param props.share - the folder share holding the request and the Host changes.
- * @returns the open dialog, or null.
+ * Render the requested folder dialog and the key-sequence banner, each when present.
+ * @param props.share - the folder share holding the request, the banner, and the Host changes.
+ * @returns the open dialog and banner, or nothing.
  */
 export function FolderDialogs({ share }: { share: FolderBrowserShare }) {
   const request = useSyncExternalStore(fn => share.dialog.subscribe(fn), () => share.dialog.getSnapshot())
-  if (request === null) return null
-  const key = request.kind === 'create' ? `create/${request.workspacePath}/${request.sessionId ?? ''}` : `${request.kind}/${request.folder.id}`
-  return request.kind === 'delete'
-    ? <DeleteFolder key={key} folder={request.folder} share={share} />
-    : <NameFolder key={key} request={request} share={share} />
+  const key = request === null ? ''
+    : request.kind === 'create' ? `create/${request.workspacePath}/${request.sessionId ?? ''}` : `${request.kind}/${request.folder.id}`
+  return (
+    <>
+      {request !== null && (request.kind === 'delete'
+        ? <DeleteFolder key={key} folder={request.folder} share={share} />
+        : <NameFolder key={key} request={request} share={share} />)}
+      <KeyHintBanner share={share} />
+    </>
+  )
+}
+
+/** Banner held while the archived-filter prefix waits, or briefly after the filter changes. */
+function KeyHintBanner({ share }: { share: FolderBrowserShare }) {
+  const hint = useSyncExternalStore(fn => share.keyHint.subscribe(fn), () => share.keyHint.getSnapshot())
+  if (hint === null) return null
+  const done = (): void => { if (share.keyHint.getSnapshot()?.seq === hint.seq) share.keyHint.set(null) }
+  return hint.pending
+    ? <Toast key={hint.seq} text={hint.text} holdMs={60_000} onDone={done} />
+    : <Toast key={hint.seq} text={hint.text} tone="success" holdMs={1200} onDone={done} />
 }
 
 /** Message of a refused change, with the duplicate-name refusal in the reader's language. */

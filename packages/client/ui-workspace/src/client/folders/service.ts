@@ -6,7 +6,7 @@
  * browser behaves like the official package.
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { createSnapshotStore, type ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
+import { createSnapshotStore, type ObservableSnapshot, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import {
   IconFolderCloseRegular, IconFolderOpenOutlineRegular, IconFolderOpenRegular, IconNewChatOutlineRegular, IconProjectAddOutlineRegular,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
@@ -19,6 +19,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceFolder, WorkspaceFolderState } from '../../folders/types.ts'
 import remote from '#workspace-folders-remote'
 import { en, zh, type WorkspaceFolderKey } from './locales.ts'
+import type { KeyHint } from './archived-filter.ts'
 
 /** Locale namespace owned by the folder layer. */
 export const FOLDER_NS = 'workspaceFolders'
@@ -74,6 +75,8 @@ export interface FolderBrowserShare {
   /** The folded folder ids, ignoring a malformed stored value. */
   collapsedIds(): readonly string[]
   readonly dialog: ObservableSnapshot<FolderDialogRequest | null>
+  /** Banner of the archived-filter key sequence, written by its key handler. */
+  readonly keyHint: SnapshotStore<KeyHint | null>
   readonly t: FolderTranslate
   setCollapsed(folderId: string, collapsed: boolean): void
   /** Move a Session into a folder (or out with null); applied at once, reverted with a notice on failure. */
@@ -142,6 +145,7 @@ export function installWorkspaceFolders(
   const state = createSnapshotStore<FolderView>({ phase: 'loading', folders: [], members: {} })
   const collapsed = createSnapshotStore<readonly string[]>([], { persist: { name: COLLAPSED_STORAGE_KEY } })
   const dialog = createSnapshotStore<FolderDialogRequest | null>(null)
+  const keyHint = createSnapshotStore<KeyHint | null>(null)
   let api: FolderRemote | undefined
   /** Advances on every Host request; only the latest request's answer is applied. */
   let revision = 0
@@ -347,6 +351,7 @@ export function installWorkspaceFolders(
     state,
     collapsed,
     dialog,
+    keyHint,
     t,
     collapsedIds,
     setCollapsed: setCollapsedId,

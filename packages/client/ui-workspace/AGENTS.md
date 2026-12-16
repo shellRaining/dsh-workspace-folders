@@ -8,14 +8,14 @@
 
 - `fork/`：发布清单覆盖层 `manifest.json`、bundle patch、npm README、展示用的 locale 和图标、构建脚本 `build.ts`、同步脚本 `sync.ts`。
 - `src/folders/`：宿主端的 `workspaceFolders` Remote 和共享类型。
-- `src/client/folders/`：浏览器端的文件夹状态、菜单、对话框和树渲染。
+- `src/client/folders/`：浏览器端的文件夹状态、菜单、对话框和树渲染，以及归档筛选快捷键。
 - 本文件，以及仓库根目录的 `.github/workflows/folders-sync.yml`、`folders-release.yml`。
 
 上游文件里的接入点，改动保持在几行以内，新增的属性和注释都带 `Workspace folders fork` 字样：
 
 - `package.json`：Typert 生成器需要 `./typert`、`./remote`、`./folders` 三个导出和对应的 `files` 条目。用 `#workspace-folders-remote` 引用生成的客户端模块，确保从 `src/` 和 `lib/types/` 打包时都能找到它。包名和版本号保持上游原样。
 - `src/index.ts`：在空的 `apply` 后面加默认导出，并把上游的 `Config` 挂到默认导出上。上游测试要求 `apply` 和 `Config` 继续存在，Loader 优先使用默认导出，同步给浏览器的 Config 也从默认导出上读取。
-- `src/client/index.ts`：调用 `installWorkspaceFolders`，把 `folders` 放进浏览器的注入对象。
+- `src/client/index.ts`：调用 `installWorkspaceFolders`，把 `folders` 放进浏览器的注入对象；调用 `installArchivedFilterShortcut` 注册归档筛选快捷键。
 - `src/client/contract/slots.ts`：`WorkspaceBrowserInjected` 的可选字段 `folders`。
 - `src/client/rows/WorkspaceBrowser.tsx`：`useFolderTree` 的调用、`split`、`commitDrop`、`rowKeys`、`headerDrop`、`render`、工作区行 `onCreate` 里的 `leaveDraft` 几处，以及 `FolderDialogs`。
 - `src/client/rows/Rows.tsx`：工作区行的可选属性 `sessionDrop`。

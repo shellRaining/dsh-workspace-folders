@@ -26,6 +26,9 @@ export const zh = {
   'notice.invalid': '名称不能为空，也不能过长。',
   'notice.failed': '操作没有完成，请重试。',
   'notice.unavailable': '工作区文件夹暂时不可用，请稍后重试',
+  'shortcut.cycleArchived': '循环切换已归档会话筛选',
+  'keys.pending': '⌃B：按 A 切换筛选，当前为“{mode}”',
+  'keys.changed': '会话筛选：{mode}',
 } satisfies Record<string, string>
 
 /** Every key of the namespace. */
@@ -57,4 +60,7 @@ export const en = {
   'notice.invalid': 'Names cannot be blank or too long.',
   'notice.failed': 'The change did not go through. Try again.',
   'notice.unavailable': 'Workspace folders are unavailable. Try again later.',
+  'shortcut.cycleArchived': 'Cycle archived session filter',
+  'keys.pending': '⌃B: press A to switch the filter, now “{mode}”',
+  'keys.changed': 'Session filter: {mode}',
 } satisfies Record<WorkspaceFolderKey, string>
