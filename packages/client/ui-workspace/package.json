@@ -13,6 +13,9 @@
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/types/index.d.ts",
+  "imports": {
+    "#workspace-folders-remote": "./lib/typert.remote-client.js"
+  },
   "exports": {
     ".": {
       "types": "./lib/types/index.d.ts",
@@ -21,6 +24,17 @@
     "./client": {
       "types": "./lib/types/client/index.d.ts",
       "default": "./lib/client.js"
+    },
+    "./typert": {
+      "types": "./lib/typert.host.d.ts",
+      "default": "./lib/typert.host.js"
+    },
+    "./remote": {
+      "types": "./lib/typert.remote-client.d.ts",
+      "default": "./lib/typert.remote-client.js"
+    },
+    "./folders": {
+      "types": "./lib/types/folders/types.d.ts"
     },
     "./src/*": "./src/*",
     "./package.json": "./package.json",
@@ -101,6 +115,11 @@
     "lib/types/**/*.d.ts",
     "lib/types/**/*.d.ts.map",
     "lib/**/*.js.map",
+    "lib/typert.host.js",
+    "lib/typert.host.d.ts",
+    "lib/typert.remote-client.js",
+    "lib/typert.remote-client.d.ts",
+    "lib/typert.remote-client.d.ts.map",
     "src"
   ]
 }
