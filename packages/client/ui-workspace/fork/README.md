@@ -38,6 +38,7 @@ dsh plugin --profile <profile> add @shellraining/dsh-workspace-folders
 | 0.1.5 | 0.2.3-alpha.2 |
 | 0.1.6 | 0.3.0-rc.2 |
 | 0.1.7 | 0.3.0-rc.3 |
+| 0.1.8 | 0.3.0-rc.4 |
 
 ## 数据
 
