@@ -42,6 +42,8 @@ import {
 import { ProjectRowItem, SearchResultItem, SessionNodeItem } from './Rows.tsx'
 import { FLAT_SESSION_ORDER_KEY, type SessionGroupBy } from '../stores.ts'
 import { WorkspacePickFlow } from '../WorkspacePicker.tsx'
+import { useFolderTree, type FolderTreeInput } from '../folders/FolderTree.tsx'
+import { FolderDialogs } from '../folders/FolderDialogs.tsx'
 import css from './WorkspaceBrowser.module.css'
 
 /**
@@ -296,6 +298,8 @@ type SessionTreeProps = Pick<
   revealSessionId?: SessionId | undefined
   /** Acknowledge that the chosen Session row has been revealed. */
   onSessionRevealed: (sessionId: SessionId) => void
+  /** Workspace folders fork: the folder layer; absent renders the official tree. */
+  folders?: FolderTreeInput | undefined
 }
 
 /** The list-empty placeholder — a glyph over the text; the archived-only view names its filter and offers the way back. */
@@ -329,13 +333,15 @@ function withinGroupOf(parents: ReadonlyMap<string, WorkspaceId | undefined>, ke
 }
 
 /** One project row of the tree, bound to the group it expands and creates Sessions in. */
-function GroupProjectRow({ group, parents, dropWatermarks, setGroupExpanded, startSession, ...rest }:
+function GroupProjectRow({ group, parents, dropWatermarks, setGroupExpanded, startSession, leaveDraft, ...rest }:
 Omit<ComponentProps<typeof ProjectRowItem>, 'group' | 'onToggle' | 'onCreate'> & {
   readonly group: GroupNode
   readonly parents: ReadonlyMap<string, WorkspaceId | undefined>
   readonly dropWatermarks: (drop: (key: string) => boolean) => void
   readonly setGroupExpanded: (key: string, expanded: boolean) => void
   readonly startSession: (workspaceId: WorkspaceId) => void
+  /** Workspace folders fork: a Workspace row starts outside every folder. */
+  readonly leaveDraft?: (() => void) | undefined
 }) {
   const toggle = useCallback((): void => {
     if (group.expanded) dropWatermarks(key => withinGroupOf(parents, key, group.key))
@@ -343,8 +349,9 @@ Omit<ComponentProps<typeof ProjectRowItem>, 'group' | 'onToggle' | 'onCreate'> &
   }, [dropWatermarks, group.expanded, group.key, parents, setGroupExpanded])
   const create = useCallback((workspaceId: WorkspaceId): void => {
     setGroupExpanded(group.key, true)
+    leaveDraft?.()
     startSession(workspaceId)
-  }, [group.key, setGroupExpanded, startSession])
+  }, [group.key, leaveDraft, setGroupExpanded, startSession])
   return <ProjectRowItem {...rest} group={group} onToggle={toggle} onCreate={create} />
 }
 
@@ -358,7 +365,7 @@ function SessionTree({
   insertWorkspaceBefore,
   nestWorkspaces, groupExpansion, setGroupExpanded,
   setSessionOrder, home, t,
-  revealSessionId, onSessionRevealed, shortcuts,
+  revealSessionId, onSessionRevealed, shortcuts, folders,
 }: SessionTreeProps) {
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
   const statuses = useSessionStatus(s => s)
@@ -380,6 +387,11 @@ function SessionTree({
   const workspaceDropCommitted = useRef(false)
   const nativeDragActive = drag !== null || workspaceDrag !== null
   useNativeDragAcceptance(nativeDragActive)
+  const folderTree = useFolderTree({
+    input: folders, workspaces, archivedFilter: rowState.archivedFilter, current, revealSessionId, drag, setDrag,
+    committed: sessionDropCommitted, setSessionOrder, renderFactorySlot, useContextMenu, useContextMenuOpener, useWorkspaceAccess, t,
+    settleMotion: useCallback(() => { setWatermarkMotionKey(key => key + 1) }, []),
+  })
   const currentGroup = current === undefined || !workspaceReady
     ? undefined
     : owningGroupKey(workspaces, current)
@@ -408,13 +420,13 @@ function SessionTree({
     return [...workspaces.map(workspace => workspace.workspaceId), UNGROUPED_KEY]
       .filter(key => groupExpansion[key] ?? ancestorKeys.has(key))
   }, [groupExpansion, parents, workspaces])
-  const groups = useMemo(
+  const groups = folderTree.split(useMemo(
     () => deriveGroups(list, workspaces, rowState, statuses, {
       expandedGroups,
       ungroupedOrder: ungroupedSessionIds,
     }),
     [list, workspaces, rowState, statuses, expandedGroups, ungroupedSessionIds],
-  )
+  ))
   useEffect(() => {
     for (let key = revealGroup; key !== undefined; key = parents.get(key)) {
       if (groupExpansion[key] === false || (key === revealGroup && groupExpansion[key] !== true)) {
@@ -456,6 +468,7 @@ function SessionTree({
       ? ungroupedSessionIds
       : workspaces.find(workspace => workspace.workspaceId === activeDrag.accountKey)?.sessionIds
     if (accountSessionIds === undefined) return
+    if (folderTree.commitDrop(group, accountSessionIds, activeDrag, over)) return
     const renderedSessions = watermarkRows(group.sessions, sessionWatermarks[group.key] ?? SESSION_WATERMARK_BASE).rows
     const nextOrder = sessionDragOrder(accountSessionIds, renderedSessions, activeDrag, over)
     if (nextOrder !== undefined) setSessionOrder(activeDrag.accountKey, nextOrder)
@@ -513,6 +526,7 @@ function SessionTree({
     rowKeys.push(`workspace:${group.key}`)
     const childRows = group.expanded ? children.map(child => renderGroup(child, depth + 1)) : []
     const sessions = visible.rows
+    rowKeys.push(...folderTree.rowKeys(group))
     for (const node of sessions) rowKeys.push(`session:${node.id}`)
     if (collapsed.hiddenCount > 0) rowKeys.push(`overflow:${group.key}`)
     const workspaceMarker = workspaceId !== undefined && workspaceDrag?.over?.id === workspaceId
@@ -596,14 +610,16 @@ function SessionTree({
           dropWatermarks={dropWatermarks}
           setGroupExpanded={setGroupExpanded}
           startSession={startSession}
+          leaveDraft={folders?.share.clearDraft}
           drag={workspaceDragProps}
+          sessionDrop={folderTree.headerDrop(group)}
         />
         {childRows.length > 0 && (
           <div role="group">
             {childRows}
           </div>
         )}
-        {sessions.map((node) => {
+        {folderTree.render(group, depth, sessions, (node) => {
         // Session drag never leaves its browser-local account, and pinned
         // rows reorder only within their leading pinned block.
           const sameGroupDrag = drag !== null && drag.accountKey === group.key
@@ -961,7 +977,7 @@ export function WorkspaceBrowser({
   closeAddWorkspace,
   setDirectoryBusy,
   renderSlot, renderFactorySlot, useContextMenuOpener, useContextMenu,
-  t,
+  t, folders,
 }: WorkspaceBrowserProps) {
   const home = useHostInfo(info => info.home)
   const shortcuts = useShortcuts(rows => rows)
@@ -1468,6 +1484,7 @@ export function WorkspaceBrowser({
                 onSessionRevealed={acknowledgeSessionReveal}
                 home={home}
                 t={t}
+                folders={folders === undefined ? undefined : { share: folders, orderBy }}
               />
             ))}
       </div>
@@ -1475,6 +1492,7 @@ export function WorkspaceBrowser({
       {workspaceActionRequest !== null && <WorkspaceDialogs key={`${workspaceActionRequest.action}/${workspaceActionRequest.workspaceId}`}
         request={workspaceActionRequest} workspaces={workspaces} renameWorkspace={renameWorkspace} deleteWorkspace={deleteWorkspace}
         settleWorkspaceAction={settleWorkspaceAction} t={t} />}
+      {folders !== undefined && <FolderDialogs share={folders} />}
     </div>
   )
 }
