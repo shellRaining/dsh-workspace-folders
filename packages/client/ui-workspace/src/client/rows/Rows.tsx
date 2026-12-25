@@ -32,6 +32,7 @@ const DRAG_PREVIEW_PROPERTIES = [
   '--dsh-sidebar-row-padding',
   '--dsh-sidebar-label-gap',
   '--dsh-sidebar-paint-inset',
+  '--workspace-session-title-size', // Workspace folders fork
 ] as const
 
 /** Drag data type carrying a dragged Session row's id. */
