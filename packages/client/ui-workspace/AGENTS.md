@@ -18,7 +18,8 @@
 - `src/client/index.ts`：调用 `installWorkspaceFolders`，把 `folders` 放进浏览器的注入对象；调用 `installArchivedFilterShortcut` 注册归档筛选快捷键。
 - `src/client/contract/slots.ts`：`WorkspaceBrowserInjected` 的可选字段 `folders`。
 - `src/client/rows/WorkspaceBrowser.tsx`：`useFolderTree` 的调用、`split`、`commitDrop`、`rowKeys`、`headerDrop`、`render`、工作区行 `onCreate` 里的 `leaveDraft` 几处，以及 `FolderDialogs`。
-- `src/client/rows/Rows.tsx`：工作区行的可选属性 `sessionDrop`。
+- `src/client/rows/Rows.tsx`：工作区行的可选属性 `sessionDrop`；`DRAG_PREVIEW_PROPERTIES` 里的 `--workspace-session-title-size`，让拖拽预览和列表里的字号一致。
+- `src/client/rows/Rows.module.css`：会话行标题的字号读取 `--workspace-session-title-size`，默认值是官方的 14px，实际取值写在 `src/client/folders/Folders.module.css`。
 - `tsconfig.host.json`：`files` 加入 `src/folders/` 的两个文件，`references` 加入 `typert/protocol`。上游 master 在 0.2.2-rc.5 之后自带这个文件，并在仓库根目录的 `tsconfig.host.json` 里引用它，`main` 不再改根配置；从更早的标签切出的发布分支没有这个文件，仍按旧方式新建它，并在根配置里加一行引用。
 
 ## 改动规则

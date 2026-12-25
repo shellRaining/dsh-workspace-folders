@@ -205,6 +205,7 @@
    text, and returns it to the start in one step when the pointer leaves. */
 .sessionRow .title {
   flex: 1;
+  font-size: var(--workspace-session-title-size, 14px); /* Workspace folders fork: set in Folders.module.css */
 }
 
 .meta {

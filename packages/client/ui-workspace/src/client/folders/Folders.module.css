@@ -1,5 +1,12 @@
 /* Workspace folder layer. Rows reuse the Workspace row and Session row
-   styles; this file adds only the section rhythm and the drop highlight. */
+   styles; this file adds the section rhythm, the drop highlight, and the
+   Session title size. */
+
+/* Session titles sit two pixels below the 14px Workspace and folder names, which
+   separates the levels and fits more of a long title. */
+[data-sidebar-list-area] {
+  --workspace-session-title-size: 12px;
+}
 
 .section > * + * {
   margin-top: 2px;
