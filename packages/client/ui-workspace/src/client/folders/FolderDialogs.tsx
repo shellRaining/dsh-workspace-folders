@@ -13,7 +13,7 @@ import css from '../rows/WorkspaceBrowser.module.css'
 export function FolderDialogs({ share }: { share: FolderBrowserShare }) {
   const request = useSyncExternalStore(fn => share.dialog.subscribe(fn), () => share.dialog.getSnapshot())
   const key = request === null ? ''
-    : request.kind === 'create' ? `create/${request.workspacePath}/${request.sessionId ?? ''}` : `${request.kind}/${request.folder.id}`
+    : request.kind === 'create' ? `create/${request.workspaceId}/${request.sessionId ?? ''}` : `${request.kind}/${request.folder.id}`
   return (
     <>
       {request !== null && (request.kind === 'delete'
@@ -27,8 +27,11 @@ export function FolderDialogs({ share }: { share: FolderBrowserShare }) {
 /** Banner held while the archived-filter prefix waits, or briefly after the filter changes. */
 function KeyHintBanner({ share }: { share: FolderBrowserShare }) {
   const hint = useSyncExternalStore(fn => share.keyHint.subscribe(fn), () => share.keyHint.getSnapshot())
+  const seq = hint?.seq
+  const done = useCallback((): void => {
+    if (share.keyHint.getSnapshot()?.seq === seq) share.keyHint.set(null)
+  }, [seq, share])
   if (hint === null) return null
-  const done = (): void => { if (share.keyHint.getSnapshot()?.seq === hint.seq) share.keyHint.set(null) }
   return hint.pending
     ? <Toast key={hint.seq} text={hint.text} holdMs={60_000} onDone={done} />
     : <Toast key={hint.seq} text={hint.text} tone="success" holdMs={1200} onDone={done} />
@@ -59,9 +62,9 @@ function NameFolder({ request, share }: {
   const [error, setError] = useState<string | null>(null)
   const composing = useRef(false)
   const state = useSyncExternalStore(fn => share.state.subscribe(fn), () => share.state.getSnapshot())
-  const workspacePath = renaming ? request.folder.workspacePath : request.workspacePath
+  const workspaceId = renaming ? request.folder.workspaceId : request.workspaceId
   const name = draft.trim()
-  const duplicate = name !== '' && foldersOf(state.folders, workspacePath)
+  const duplicate = name !== '' && foldersOf(state.folders, workspaceId)
     .some(folder => folder.name === name && (!renaming || folder.id !== request.folder.id))
   const tooLong = name.length > FOLDER_NAME_MAX_LENGTH
   const blocked = pending || name === '' || duplicate || tooLong || (renaming && name === request.folder.name)
@@ -148,6 +151,7 @@ function DeleteFolder({ folder, share }: { folder: WorkspaceFolder; share: Folde
       open
       onClose={close}
       closeLabel={t('close')}
+      tone="warning"
       title={t('folder.delete')}
       description={t('folder.delete.desc', { name: folder.name })}
       footer={(

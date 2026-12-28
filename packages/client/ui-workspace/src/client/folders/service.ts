@@ -30,7 +30,7 @@ const COLLAPSED_STORAGE_KEY = 'dsh.workspace.folders.collapsed.v1'
 declare module '@deepseek-ai/dsh-client-ui-context-menu/client' {
   interface ContextMenuTargetMap {
     /** One sidebar folder row. */
-    workspaceFolder: { readonly folderId: string; readonly workspacePath: string; readonly name: string }
+    workspaceFolder: { readonly folderId: string; readonly workspaceId: WorkspaceId; readonly name: string }
   }
 }
 
@@ -60,7 +60,7 @@ export type OpenWorkspaceSession = (workspaceId: WorkspaceId, beforeOpen: (sessi
 
 /** One folder dialog the menus asked for. */
 export type FolderDialogRequest =
-  | { readonly kind: 'create'; readonly workspaceId: string; readonly workspacePath: string; readonly sessionId: SessionId | null }
+  | { readonly kind: 'create'; readonly workspaceId: string; readonly sessionId: SessionId | null }
   | { readonly kind: 'rename'; readonly folder: WorkspaceFolder }
   | { readonly kind: 'delete'; readonly folder: WorkspaceFolder }
 
@@ -94,7 +94,7 @@ export interface FolderBrowserShare {
 /** The generated namespace this module calls. `remove` is reserved by the namespace service. */
 type FolderRemote = {
   read(): Promise<RemoteResult<WorkspaceFolderState>>
-  create(workspacePath: string, name: string, sessionId: string | null): Promise<RemoteResult<WorkspaceFolderState>>
+  create(workspaceId: string, name: string, sessionId: string | null): Promise<RemoteResult<WorkspaceFolderState>>
   rename(folderId: string, name: string): Promise<RemoteResult<WorkspaceFolderState>>
   delete(folderId: string): Promise<RemoteResult<WorkspaceFolderState>>
   move(sessionId: string, folderId: string | null): Promise<RemoteResult<WorkspaceFolderState>>
@@ -119,14 +119,14 @@ const ICON = {
 } as const
 
 /**
- * Folders of one Workspace directory in display order: by name, numbers compared by value.
+ * Folders of one Workspace in display order: by name, numbers compared by value.
  * @param folders - every folder.
- * @param workspacePath - Workspace directory in Host spelling.
+ * @param workspaceId - Workspace that owns the wanted folders.
  * @returns the Workspace's folders, sorted.
  */
-export function foldersOf(folders: readonly WorkspaceFolder[], workspacePath: string): WorkspaceFolder[] {
+export function foldersOf(folders: readonly WorkspaceFolder[], workspaceId: string): WorkspaceFolder[] {
   return folders
-    .filter(folder => folder.workspacePath === workspacePath)
+    .filter(folder => folder.workspaceId === workspaceId)
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }) || a.createdAt - b.createdAt)
 }
 
@@ -210,7 +210,7 @@ export function installWorkspaceFolders(
       await unmount?.()
     }
   }, 'workspace-folders: Remote')
-  ctx.inject(['remote.workspaceFolders'], (child) => {
+  ctx.inject(['remote:workspaceFolders'], (child) => {
     child.effect(() => {
       api = child.remote.workspaceFolders
       refreshQuietly()
@@ -221,6 +221,17 @@ export function installWorkspaceFolders(
         state.set({ ...state.getSnapshot(), phase: 'loading' })
       }
     }, 'workspace-folders: state')
+    // A re-added directory gets a new Workspace, and the Host gives it the folders kept for that directory.
+    child.effect(() => {
+      const listed = (): Set<string> => new Set(ctx.workspaces.list.getSnapshot().items.map(item => item.workspaceId))
+      let known = listed()
+      return ctx.workspaces.list.subscribe(() => {
+        const current = listed()
+        const added = [...current].some(id => !known.has(id))
+        known = current
+        if (added) refreshQuietly()
+      })
+    }, 'workspace-folders: added workspaces')
   })
   ctx.on('connection/reset', refreshQuietly)
 
@@ -277,9 +288,9 @@ export function installWorkspaceFolders(
   ctx.effect(() => ctx.contextMenus.register({
     id: 'workspace.folder', target: 'workspace', order: 150,
     observe: () => [state, ctx.locale],
-    resolve: ({ workspaceId, path }) => state.getSnapshot().phase !== 'ready' ? [] : [{
+    resolve: ({ workspaceId }) => state.getSnapshot().phase !== 'ready' ? [] : [{
       id: 'new-folder', label: t('folder.new'), icon: { key: ICON.new },
-      run: () => { request({ kind: 'create', workspaceId, workspacePath: path, sessionId: null }) },
+      run: () => { request({ kind: 'create', workspaceId, sessionId: null }) },
     }],
   }), 'workspace-folders: workspace menu')
   ctx.effect(() => ctx.contextMenus.register({
@@ -290,7 +301,7 @@ export function installWorkspaceFolders(
       if (snapshot.phase !== 'ready') return []
       const workspace = ctx.workspaces.list.getSnapshot().items.find(item => item.sessionIds.includes(sessionId))
       if (workspace === undefined) return []
-      const folders = foldersOf(snapshot.folders, workspace.path)
+      const folders = foldersOf(snapshot.folders, workspace.workspaceId)
       const current = folders.find(folder => folder.id === snapshot.members[sessionId])
       // The current folder stays listed, disabled, so the submenu also says where the Session is.
       const children: MenuAction[] = [
@@ -300,7 +311,7 @@ export function installWorkspaceFolders(
         })),
         {
           id: 'new-folder', label: t('folder.newEllipsis'), icon: { key: ICON.new }, separatorBefore: folders.length > 0,
-          run: () => { request({ kind: 'create', workspaceId: workspace.workspaceId, workspacePath: workspace.path, sessionId }) },
+          run: () => { request({ kind: 'create', workspaceId: workspace.workspaceId, sessionId }) },
         },
         ...current === undefined ? [] : [{
           id: 'remove-from-folder', label: t('menu.removeFromFolder'), icon: { key: ICON.out }, separatorBefore: true,
@@ -315,12 +326,12 @@ export function installWorkspaceFolders(
   ctx.effect(() => ctx.contextMenus.register({
     id: 'workspaceFolder.newSession', target: 'workspaceFolder', order: 50,
     observe: () => [ctx.workspaces.list, ctx.locale],
-    resolve: ({ folderId, workspacePath }) => {
-      const workspace = ctx.workspaces.list.getSnapshot().items.find(item => item.path === workspacePath)
-      if (workspace === undefined || !ctx.remoteAccess.source('workspace', workspace.workspaceId, 'session/create').getSnapshot()) return []
+    resolve: ({ folderId, workspaceId }) => {
+      const registered = ctx.workspaces.list.getSnapshot().items.some(item => item.workspaceId === workspaceId)
+      if (!registered || !ctx.remoteAccess.source('workspace', workspaceId, 'session/create').getSnapshot()) return []
       return [{
         id: 'new-session', label: t('folder.newSession'), icon: { key: ICON.session },
-        run: () => { startInFolder(workspace.workspaceId, folderId) },
+        run: () => { startInFolder(workspaceId, folderId) },
       }]
     },
   }), 'workspace-folders: folder new session')
@@ -359,7 +370,7 @@ export function installWorkspaceFolders(
     startSession: startInFolder,
     clearDraft: () => { if (state.getSnapshot().draft !== undefined) setDraft(undefined) },
     create: async (request, name) => {
-      await call(remote => remote.create(request.workspacePath, name, request.sessionId))
+      await call(remote => remote.create(request.workspaceId, name, request.sessionId))
       // A folder made from a folded Workspace's menu would otherwise appear out of sight.
       expandWorkspace(request.workspaceId)
     },

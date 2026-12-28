@@ -129,6 +129,18 @@ interface EnvironmentStore {
    *   that is not an existing directory. Nothing is written.
    */
   setResources(id: EnvironmentId, resources: readonly EnvironmentResource[]): Promise<Environment>
+
+  /**
+   * Report which of the given resources are unavailable on this Host now: a
+   * directory whose path does not resolve to an existing directory, by the
+   * rule {@link setResources} applies to a new entry. The check reads the
+   * filesystem alone and no record, so it also answers for a list that is
+   * not stored. A stored directory can be among them, because a write does
+   * not check the directories a record already holds.
+   * @param resources - Resources to check.
+   * @returns the unavailable ones, in the given order.
+   */
+  unavailable(resources: readonly EnvironmentResource[]): Promise<EnvironmentResource[]>
 }
 ```
 
@@ -243,13 +255,21 @@ interface Workspace {
 
 控制器的 `initializeDefault` 不接受请求参数：它拥有固定目录名 `default-workspace`，解析 Documents 位置，并请求注册表执行一次初始化。注册表接收目录解析器，以所请求目录（而非规范路径）的最后一段作为初始标题，并将登记与持久化身份一起提交。语言不会传到 Host——浏览器消费方通过控制器的 `workspaceDisplayTitle` 为仍保留该自动标题的工作区加标签，因此只有屏幕上的名称跟随读者语言。[首次使用行为与配置](../../packages/api/workspace-controller/README.zh.md#first-use-workspace)说明复用和失败处理。
 
+## 经 Remote 访问环境
+
+控制器的[传输类型](../../packages/api/workspace-controller/src/types.ts)把环境作为独立的集合投影给 Client。`WorkspaceView.defaultEnvironmentId` 指明工作区拥有的环境，与 `path` 并列，`path` 是该环境的主目录。`EnvironmentView` 携带 `environmentId`、`resources`、`createdAt` 和 `updatedAt`；每个资源就是注册表存储的 `EnvironmentResource`，带有 `kind` 和物理路径 `path`，第一个资源是主目录。`WorkspaceBaseline.environments` 按 `items` 的顺序列出其中每个工作区的默认环境。follow 流有两种环境增量：`environment` 携带一个 `EnvironmentView`，`environmentRemoved` 携带被删除环境的 `environmentId`。
+
+`follow` 的调用方收到下发给它的那些工作区的默认环境：它的 baseline 和 `replace` 值只保留这些环境，`environment` 帧只在属于其中之一时放行。owner 收到每个工作区，因此收到每个环境。流的某一代第一次下发某个工作区时，该工作区的环境先于它的 `upsert` 到达。`environmentRemoved` 帧只携带 id，发给所有调用方。
+
+`updateEnvironment` 是环境唯一的 Remote 写入。`EnvironmentUpdateRequest`（`environmentId`、`resources`）经 `environments.setResources` 替换资源，返回 `EnvironmentValue`；写入携带的也是 `EnvironmentResource`，所以每项资源都写明 `kind`。控制器把 `EnvironmentUnknownError` 映射为 `workspace/environment-not-found`，把 `EnvironmentResourcesInvalidError` 映射为 `workspace/environment-resources-invalid`，后者的 details 原样带回请求的 `resources`。请求不指明工作区，所以 Host 在 `global` 资源上判定访问权限。在 Client 一侧，`ctx.workspaces.environments` 是已下发环境的可观察源，独立于 `WorkspaceSnapshot`，通过 `defaultEnvironmentId` 与工作区行关联；`ctx.workspaces.updateEnvironment(environmentId, resources)` 执行这次写入，失败时以携带 Host 失败信息的 `WorkspaceCommandError` 拒绝。`checkResources` 回答一份列表里哪些资源现在被 `environments.unavailable` 报告为不可用：`EnvironmentResourcesCheckRequest`（`resources`）返回 `EnvironmentResourcesCheckValue`（`unavailable`），列表是否已存储都可以，Host 同样在 `global` 资源上判定它。`ctx.workspaces.checkResources(resources)` 把每个被检查路径的答案记录到可观察源 `ctx.workspaces.unavailableDirectories`。帧的顺序和 Client 模型的合并规则见[控制器包](../../packages/api/workspace-controller/README.zh.md#environments)。
+
 ## 会话置顶
 
 控制器的[传输类型](../../packages/api/workspace-controller/src/types.ts)定义了 `WorkspacePinSessionRequest` 和 `WorkspaceUnpinSessionRequest`，两者都携带一个 `sessionId`。两个操作都返回 `WorkspacePinValue`：完整的会话 id 数组 `pinnedSessionIds`，最近置顶的会话排在前面。置顶要求会话已知且未归档；对未置顶的 id 取消置顶会成功，且不改变集合。归档在同一次持久化写入中移除该会话的置顶，取消归档不会恢复置顶。
 
 ## 归档准入
 
-归档是一个注册表全局的持久化集合，注册表拒绝把正在运行的工作藏在它后面。这条规则是本包声明并派发的两个宿主事件之上的能力接缝（[事件](#workspace-events)）：`workspace/session-activity`（waterfall）向已组合的提供方询问某会话还有什么在跑，`workspace/session-stop`（parallel）请它们停止这些工作。每个提供方像任何监听器一样在根上注册，因此本包不认识 agent、job 或 schedule 的词汇；各族是一个可合并扩展的 map 的键。
+归档是一个注册表全局的持久化集合，注册表拒绝把正在运行的工作藏在它后面。这条规则是本包声明并派发的两个宿主事件之上的能力接缝（[事件](#workspace-events)）：`workspace/session-activity`（waterfall）向已组合的提供方询问某会话还有什么在跑，`workspace/session-stop`（parallel）请它们停止这些工作，并释放为该会话持有的资源。每个提供方像任何监听器一样在根上注册，因此本包不认识 agent、job 或 schedule 的词汇；各族是一个可合并扩展的 map 的键。
 
 ```ts type-equiv
 /**
@@ -282,9 +302,23 @@ interface SessionActivity {
 
 `archiveAllSessions(workspaceId)` 以一次持久写入归档工作区名下所有未归档会话，并取消它们的置顶；工作区本身、其账目位置和已归档成员保持不变，因此每个会话都可以单独恢复。它对每个候选会话询问一次 waterfall，只要有任一候选处于活跃状态，就以 `WorkspaceActiveSessionsError`（`workspaceId`、`sessions`，每项带 `sessionId` 和 `activity`）拒绝且不写入；控制器把它映射为 `workspace/sessions-active`。它从不停止工作。它返回本次新归档的 id（按工作区顺序），没有可归档成员时返回空列表，工作区未知时返回 `undefined`，控制器将后者报告为 `workspace/not-found`。之后删除该工作区不会改变归档集合，因此这些会话在“未分组”下依然不出现在默认列表中。
 
+<a id="session-deletion"></a>
+## 会话删除
+
+`deleteSession(sessionId)` 永久删除一个会话及其子代理和侧边对话后代，返回被删除的 id，root 排第一。[删除集合](session.zh.md#session-deletion-set)根据持久化和 live 的 header 只计算一次。删除在自己的串行链上逐个执行；只有最后的注册表更新进入注册表写队列，因此其他会话的归档、置顶调用不会等待删除。删除运行期间注册表不写任何状态，因此准入闸门不会挡住其成员。
+
+1. **检查。** root 必须已知（`WorkspaceUnknownSessionError`），且不能是创建者仍然存在的子代理（`WorkspaceSessionDeleteOriginError`）；会话持久化必须报告 `capabilities().delete`（`WorkspaceSessionDeleteUnsupportedError`）。这一步不写入任何东西。
+2. **停止。** 归档的停止事件 `workspace/session-stop`（parallel）以全部成员派发一次。每个提供方停止成员的工作，集合中每个 live Agent 的持有方释放它：先 drain 子代理后代再 dispose，从而停止回合、取消所属后台工作并关闭写句柄。清理时需要自身数据或会话日志的所有者在此时记下。注册表最多等待 `deleteReleaseTimeoutMs`（默认 3000）；超时会以 `WorkspaceSessionReleaseTimeoutError` 使删除失败且不改变注册表状态，监听器在后台继续。
+3. **预留。** 注册表为每个成员取得[删除预留](persistence.zh.md#session-deletion)，并持有到移除结束。仍被其他进程占用的成员（包括本进程未能释放或释放后又恢复的成员）会抛出 `SessionAlreadyOwnedError`；已经取得的预留被释放，删除失败且不写注册表状态。
+4. **移除。** 每个预留删除自己的已存储历史，后代优先，因此某个子会话删除失败时 root 仍是重试入口。
+5. **注册表更新。** 在注册表写队列中，无论移除成功还是失败都执行：不再存在的成员离开 header 索引、所有 Workspace 记账以及归档和置顶集合；仍然存在的成员保留注册表状态。有成员存活时，调用以 `WorkspaceSessionDeleteFailedError` 拒绝，其 `remainingSessionIds` 列出存活的成员。
+6. **通告。** 注册表更新之后，以已经删除的成员派发一次 `workspace/session-deleted`（parallel），且不等待它。所有者删除这些成员的数据；监听器失败由注册表记日志。没有删除任何成员的删除（包括在第 2 或第 3 步被拒绝的）不派发通告；之后删除存活成员的重试会在那时通告它们。
+
+第 2 步的监听器失败只记日志，不会使删除失败；没有释放的持有方会让第 3 步失败。删除不派发 `workspace/session-archived`，也不询问 `workspace/session-activity` 提供方：停止事件停止工作。被进程退出打断的删除不会恢复，也不派发通告，因此它的所有者清理不会执行；已删除会话的 Workspace 记账随后在读取时被过滤。删除失败时，已释放的 Agent 和已取消的工作不会撤销。[永久删除会话 Agent Note](../../.agents/notes/proposed/feature/2026-12-03-permanent-session-deletion.zh.md) 记录了被否决的方案。
+
 ## 消费方
 
-[`dsh-workspace-controller`](../../packages/api/workspace-controller) 经 `ctx.workspaceRegistry` 向 GUI 客户端提供工作区 CRUD，[`dsh-session-controller`](../../packages/api/session-controller) 执行上文「先建会话再 attach」的流程。[dsh-agent-instructions](../../packages/context/agent-instructions) 尽管名字如此，却**不是**消费方：它在 agent 自己的 cwd 下发现 AGENTS.md 风格的指令文件，从不触碰 `ctx.workspaceRegistry`——两者共用的这个词指的是用户的工作目录，而非本注册表的实体。
+[`dsh-workspace-controller`](../../packages/api/workspace-controller) 经 `ctx.workspaceRegistry` 向 GUI 客户端提供工作区 CRUD 和环境资源的写入，[`dsh-session-controller`](../../packages/api/session-controller) 执行上文「先建会话再 attach」的流程。[dsh-agent-instructions](../../packages/context/agent-instructions) 尽管名字如此，却**不是**消费方：它在 agent 自己的 cwd 下发现 AGENTS.md 风格的指令文件，从不触碰 `ctx.workspaceRegistry`——两者共用的这个词指的是用户的工作目录，而非本注册表的实体。
 
 ## 桌面文件操作
 
@@ -549,6 +583,30 @@ Host service backing the generated `ctx.remote.workspace` namespace.
 @Remote('rename') rename(request: WorkspaceRenameRequest): Promise<WorkspaceValue>
 
 /**
+ * Replace the resources of one saved environment with a complete list, the
+ * main directory first. Each resource names its `kind`; a directory is the
+ * only kind. An unknown environment is refused as
+ * `workspace/environment-not-found`, and a list that is empty, repeats a
+ * directory, or names a new entry that is not an existing directory as
+ * `workspace/environment-resources-invalid`.
+ * @param request - environment identity and the complete new resource list.
+ * @returns the stored environment after the change.
+ */
+@Remote('updateEnvironment') updateEnvironment(request: EnvironmentUpdateRequest): Promise<EnvironmentValue>
+
+/**
+ * Report which of the given resources are unavailable on this Host now: a
+ * directory whose path does not resolve to an existing directory, by the
+ * rule a write applies to a new entry. The list need not be stored, so a
+ * caller can ask about the list a refused write named. The request names
+ * no Workspace, so the Host decides access on the `global` resource. The
+ * Host watches no directory: the answer describes the moment of the call.
+ * @param request - resources to check.
+ * @returns the unavailable ones, in the given order.
+ */
+@Remote('checkResources') checkResources(request: EnvironmentResourcesCheckRequest): Promise<EnvironmentResourcesCheckValue>
+
+/**
  * Remove one Workspace registration while retaining files and Sessions.
  * @param request - Workspace identity to remove.
  * @returns deletion confirmation.
@@ -609,11 +667,20 @@ Host service backing the generated `ctx.remote.workspace` namespace.
 /**
  * Stream a complete Workspace baseline followed by ordered increments. A
  * non-owner receives only the Workspaces and Sessions `allows()` admits.
- * When a delivered Workspace is no longer admitted at its next change or
- * the next order change, the stream sends a `replace` frame with the
- * complete filtered state instead of a `remove`, because a Client never
- * resurrects a removed Workspace; a `remove` frame reports a deletion and
- * reaches only a Client that received that Workspace.
+ * When a delivered Workspace is no longer admitted at its next change, the
+ * next change of its default environment, or the next order change, the
+ * stream sends a `replace` frame with the complete filtered state instead
+ * of a `remove`, because a Client never resurrects a removed Workspace; a
+ * `remove` frame reports a deletion and reaches only a Client that received
+ * that Workspace. A caller receives the default environments of the
+ * Workspaces delivered to it, in the baseline and in `replace` values, and
+ * an `environment` frame only for those it may still follow, so an
+ * environment changed after its Workspace was withdrawn from the caller is
+ * not sent; the owner is delivered every Workspace. The default environment
+ * of a Workspace this generation delivers for the first time precedes that
+ * Workspace's `upsert`, as stored when the Workspace change was committed.
+ * An `environmentRemoved` frame carries the id alone and reaches every
+ * caller, also one that never received the environment.
  * @param signal - generation cancellation.
  * @returns baseline followed by ordered Workspace increments.
  */
@@ -626,86 +693,80 @@ Source: [`packages/api/workspace-controller/src/index.ts`](../../packages/api/wo
 
 ### `ctx.workspaceFiles` — `WorkspaceFiles`
 
-Host Remote file reads and workspace directory observations over the composed filesystem.
+Host Remote file reads and workspace directory observations over local or remote execution hosts.
 
 ```ts cordis-catalog
 /**
- * Resolve the scope other Host services use to open the same `session/<id>/<path>` addresses:
- * a live Session's sandbox workspace root, else a stored Session's cached directory, else its header directory.
- * @param sessionId - Session identity received on the wire.
- * @param signal - cancellation for the persistence read of a stored Session.
- * @returns the scope, or undefined when no live or stored Session has that identity.
+ * Resolve the authorized scope other Host services use to open files of one Session.
+ * @param sessionId - Session identity.
+ * @param signal - cancellation for cold-Session reads.
+ * @returns the authorized scope, or undefined when no live or stored Session has that identity.
  */
 scopeOf(sessionId: SessionId, signal?: AbortSignal): Promise<WorkspaceFileScope | undefined>
 
 /**
- * Read one page of lines from a UTF-8 file readable by the filesystem backend.
- * @param workspaceFileScope - header-derived workspace root for the Session identity on the wire.
- * @param path - absolute path or path relative to the workspace root; files outside it are allowed.
+ * Read one page of lines from a UTF-8 file readable by the authorized host's filesystem.
+ * @param workspaceFileScope - authorized Session roots resolved at the lookup gate.
+ * @param location - target host and absolute file path.
  * @param range - the line window; omitted fields take the page defaults.
  * @param signal - caller cancellation.
  * @returns the page, the file's version at the stat before it, and whether it reaches the last line.
  */
-@Remote async read( workspaceFileScope: WorkspaceFileScope, path: string, range: WorkspaceFileRange, signal: AbortSignal, ): Promise<WorkspaceFileText>
+@Remote async read( workspaceFileScope: WorkspaceFileScope, location: WorkspaceLocation, range: WorkspaceFileRange, signal: AbortSignal, ): Promise<WorkspaceFileText>
 
 /**
  * Read a complete regular file or one byte range without text decoding.
- * @param workspaceFileScope - header-derived workspace root for the Session identity on the wire.
- * @param path - target path, absolute or workspace-relative; relative to the base file's directory when provided.
- * @param options - optional base file and range; without a range the complete-file cap applies.
+ * @param workspaceFileScope - authorized Session roots resolved at the lookup gate.
+ * @param location - target host and absolute file path, or path relative to `options.baseFile`'s directory.
+ * @param options - optional absolute `baseFile` and byte range; without a range the complete-file cap applies.
  * @param signal - caller cancellation.
  * @returns native bytes with the file's version and size at the preceding stat, byte offset, and EOF marker.
  */
-@Remote async readBytes( workspaceFileScope: WorkspaceFileScope, path: string, options: WorkspaceByteReadOptions, signal: AbortSignal, ): Promise<WorkspaceFileBytes>
+@Remote async readBytes( workspaceFileScope: WorkspaceFileScope, location: WorkspaceLocation, options: WorkspaceByteReadOptions, signal: AbortSignal, ): Promise<WorkspaceFileBytes>
 
 /**
  * Report one regular file's identity, version, and size without its content.
- * @param workspaceFileScope - header-derived workspace root for the Session identity on the wire.
- * @param path - absolute path or path relative to the workspace root; files outside it are allowed.
+ * @param workspaceFileScope - authorized Session roots resolved at the lookup gate.
+ * @param location - target host and absolute file path.
  * @param signal - caller cancellation.
  * @returns the file's absolute path, current version, and byte size.
  */
-@Remote async stat(workspaceFileScope: WorkspaceFileScope, path: string, signal: AbortSignal): Promise<WorkspaceFileStat>
+@Remote async stat( workspaceFileScope: WorkspaceFileScope, location: WorkspaceLocation, signal: AbortSignal, ): Promise<WorkspaceFileStat>
 
 /**
- * List the direct children of one directory of the Session's workspace: one
- * that resolves inside the workspace root, or one whose path, as the backend
- * spells it before following links, descends from the root by child names
- * through a link that resolves outside it.
- * @param workspaceFileScope - header-derived workspace root for the Session identity on the wire.
- * @param path - workspace path, absolute or relative to the workspace root.
+ * Watch one file or a directory's direct entries on an authorized host.
+ * Files use the backend's read authority; a directory passes the same workspace containment check as `list`.
+ * @param workspaceFileScope - authorized Session roots resolved at the lookup gate.
+ * @param location - target host and absolute path; Host metadata determines whether it is a file or directory.
+ * @param signal - generation cancellation.
+ * @returns `ready` once the target watch is active, then current metadata for queued and live invalidations.
+ * @throws RemoteError when watching is unavailable, the host is not authorized, the path is not absolute,
+ *   or a directory neither resolves inside an authorized root nor descends from one.
+ */
+@Remote({ mode: 'stream' }) async *changes( workspaceFileScope: WorkspaceFileScope, location: WorkspaceLocation, signal: AbortSignal, ): AsyncIterable<WorkspaceFileWatchFrame>
+
+/**
+ * List the direct children of one directory confined to the Session's authorized roots on
+ * `location.hostId`: one that resolves inside an authorized root, or one whose path, as the
+ * backend spells it before following links, descends from a root by child names through a link
+ * that resolves outside it.
+ * @param workspaceFileScope - authorized Session roots resolved at the lookup gate.
+ * @param location - target host and absolute directory path.
  * @param signal - caller cancellation.
  * @returns the directory's children in the backend's stable name order, bounded by the entry cap.
  */
-@Remote async list(workspaceFileScope: WorkspaceFileScope, path: string, signal: AbortSignal): Promise<WorkspaceDirectoryListing>
+@Remote async list( workspaceFileScope: WorkspaceFileScope, location: WorkspaceLocation, signal: AbortSignal, ): Promise<WorkspaceDirectoryListing>
 
 /**
- * Search files and their inferred ancestor directories with packaged ripgrep.
- * Native ignore rules apply unless disabled; VCS metadata, symlinks and empty
- * directories are absent. Within the bounded set of listed files, matches
- * sort by depth, then workspace-relative path.
- * @param workspaceFileScope - header-derived workspace root for the Session identity on the wire.
+ * Search files and their inferred ancestor directories inside an authorized directory
+ * with ripgrep, locally or on the authorized execution host.
+ * @param workspaceFileScope - authorized Session roots resolved at the lookup gate.
+ * @param location - target host and absolute directory path confined to an authorized root.
  * @param request - the query, literal exclusions, and hidden/ignore switches.
- * @param signal - caller cancellation, forwarded to the subprocess; rejection preserves its reason.
+ * @param signal - caller cancellation, forwarded to the subprocess or exec host; rejection preserves its reason.
  * @returns matches capped by search.maxResults; incomplete marks excess rg files or exit 2.
- * @throws RemoteError `gateway/bad-request`: the query is blank.
- * @throws RemoteError `workspace-file/not-found`: the workspace root does not exist.
- * @throws RemoteError `workspace-file/not-directory`: the workspace root is not a directory.
- * @throws RemoteError `workspace-file/search-failed`: subprocess is missing, rg cannot launch or execute, or the search times out.
  */
-@Remote async search( workspaceFileScope: WorkspaceFileScope, request: WorkspaceFileSearchRequest, signal: AbortSignal, ): Promise<WorkspaceFileSearchResult>
-
-/**
- * Watch one file or a directory's direct entries in the Session's filesystem.
- * Files use the backend's read authority; a directory passes the same workspace check as `list`.
- * @param workspaceFileScope - header-derived workspace root for the Session identity on the wire.
- * @param path - target path; the Host determines its type and applies the workspace check to a directory.
- * @param signal - generation cancellation.
- * @returns `ready` once the target watch is active, then current metadata for queued and live invalidations.
- * @throws RemoteError when watching is unavailable, or a directory neither resolves inside the
- *   workspace root nor has a path that descends from it.
- */
-@Remote({ mode: 'stream' }) changes(workspaceFileScope: WorkspaceFileScope, path: string, signal: AbortSignal): AsyncIterable<WorkspaceFileWatchFrame>
+@Remote async search( workspaceFileScope: WorkspaceFileScope, location: WorkspaceLocation, request: WorkspaceFileSearchRequest, signal: AbortSignal, ): Promise<WorkspaceFileSearchResult>
 ```
 
 Types: [SessionId](core.zh.md)
@@ -851,6 +912,38 @@ pinSession(sessionId: SessionId): Promise<void>
 unpinSession(sessionId: SessionId): Promise<void>
 
 /**
+ * Permanently delete one Session together with its subagent and
+ * side-conversation descendants, removing their stored history and every
+ * registry reference. Deletions run one at a time, outside the queue of
+ * other registry writes.
+ *
+ * Before anything is written the root must exist and must not be a
+ * subagent whose creator still exists and session persistence must support
+ * deletion. The registry dispatches `workspace/session-stop` for the whole
+ * set, waits up to `deleteReleaseTimeoutMs`, and then takes each member's
+ * write lock; a stop that does not finish in time or a member still owned
+ * by another process refuses the deletion before any state changes. With
+ * every lock held it removes the stored history, descendants first. It
+ * then checks which members are gone and removes those from the header
+ * index, their Workspace accounts, and the archive and pin sets; members
+ * that still exist keep their registry state. `workspace/session-deleted`
+ * announces the gone members, which is a subset of the set when some
+ * member survives. The registry writes no state while
+ * the deletion runs, so admission is not blocked, and a crash mid-deletion
+ * is not recovered. The deletion dispatches no `workspace/session-archived`
+ * and asks no `workspace/session-activity` provider.
+ * @param sessionId - The Session to delete.
+ * @returns the deleted Session ids, root first.
+ * @throws {WorkspaceUnknownSessionError} when the root does not exist.
+ * @throws {WorkspaceSessionDeleteOriginError} when the root is a subagent whose creator still exists.
+ * @throws {WorkspaceSessionDeleteUnsupportedError} when session persistence cannot delete.
+ * @throws {WorkspaceSessionReleaseTimeoutError} when releasing the live holders does not finish in time.
+ * @throws {SessionAlreadyOwnedError} when another process holds a member's write lock.
+ * @throws {WorkspaceSessionDeleteFailedError} when removing stored history or registry references fails.
+ */
+deleteSession(sessionId: SessionId): Promise<readonly SessionId[]>
+
+/**
  * Find the workspace new Sessions in a directory belong to, without creating
  * or mutating anything. A missing path rejects during `realpath`.
  * @param path - Existing directory path in a fully qualified spelling.
@@ -927,28 +1020,51 @@ Admit optional follow-up work after durable archival and any stop requests. Disp
 
 Source: [`packages/workspace/workspace/src/index.ts`](../../packages/workspace/workspace/src/index.ts)
 
+<a id="workspacesession-deleted--parallel"></a>
+
+#### `workspace/session-deleted` — parallel
+
+Announce the members of a permanent deletion that are gone from session persistence and from the registry, so owners remove their data about them. Dispatched once per deletion with that subset; not dispatched when no member is gone, including a deletion refused before removal. A deletion interrupted by a process exit announces nothing. The registry does not await listeners; a rejection is logged.
+
+```ts cordis-catalog
+/**
+ * Announce the members of a permanent deletion that are gone from session
+ * persistence and from the registry, so owners remove their data about
+ * them. Dispatched once per deletion with that subset; not dispatched when
+ * no member is gone, including a deletion refused before removal. A
+ * deletion interrupted by a process exit announces nothing. The registry
+ * does not await listeners; a rejection is logged.
+ * @param request - the deleted Sessions.
+ * @mode parallel
+ */
+'workspace/session-deleted'(request: SessionDeletionRequest): Promise<void> | void
+```
+
+Source: [`packages/workspace/workspace/src/index.ts`](../../packages/workspace/workspace/src/index.ts)
+
 <a id="workspacesession-stop--parallel"></a>
 
 #### `workspace/session-stop` — parallel
 
-Stop a session's running work because the caller archived it with `stopActivity`; the archive set is durable when this dispatches. Each provider stops its own families — cancelling a turn, its subagent descendants, owned jobs, or active schedules — through the same cancel paths the user's own stop actions use, so the session log ends every open turn regularly and a later unarchive can continue the conversation. Listeners issue their stop requests without waiting for running work to settle; a listener may await its own durability barrier. A rejection is logged by the registry and does not undo the archive.
+Stop the work of Sessions and release their holders. Dispatched for the Session that an archive with `stopActivity` made durable, and for every member of a permanent deletion before any write lock is taken; a listener handles both the same way. Each provider stops its own families: cancelling a turn, disposing subagent descendants, killing owned jobs, or removing active schedules. A holder of an Agent for a Session disposes it, which closes the write handle, and an owner that needs a Session's log for later clean-up reads it now. An archive logs a rejection without undoing the archive and does not bound the wait; a deletion waits up to `deleteReleaseTimeoutMs`, logs a rejection, and fails when a holder is still open.
 
 ```ts cordis-catalog
 /**
- * Stop a session's running work because the caller archived it with
- * `stopActivity`; the archive set is durable when this dispatches. Each
- * provider stops its own families — cancelling a turn, its subagent
- * descendants, owned jobs, or active schedules — through the same cancel
- * paths the user's own stop actions use, so the session log ends every
- * open turn regularly and a later unarchive can continue the
- * conversation. Listeners issue their stop requests without waiting for
- * running work to settle; a listener may await its own durability
- * barrier. A rejection is logged by the registry and does not undo the
- * archive.
- * @param request - the session being archived.
+ * Stop the work of Sessions and release their holders. Dispatched for the
+ * Session that an archive with `stopActivity` made durable, and for every
+ * member of a permanent deletion before any write lock is taken; a
+ * listener handles both the same way. Each provider stops its own
+ * families: cancelling a turn, disposing subagent descendants, killing
+ * owned jobs, or removing active schedules. A holder of an Agent for a
+ * Session disposes it, which closes the write handle, and an owner that
+ * needs a Session's log for later clean-up reads it now. An archive logs
+ * a rejection without undoing the archive and does not bound the wait; a
+ * deletion waits up to `deleteReleaseTimeoutMs`, logs a rejection, and
+ * fails when a holder is still open.
+ * @param request - the Sessions to stop.
  * @mode parallel
  */
-'workspace/session-stop'(request: SessionActivityRequest): Promise<void> | void
+'workspace/session-stop'(request: SessionStopRequest): Promise<void> | void
 ```
 
 Source: [`packages/workspace/workspace/src/index.ts`](../../packages/workspace/workspace/src/index.ts)

@@ -5,22 +5,22 @@
  */
 import type {} from '@deepseek-ai/dsh-typert-protocol'
 
-/** One sidebar folder inside a registered Workspace directory. */
+/** One sidebar folder of a registered Workspace. */
 export interface WorkspaceFolder {
   /** Stable folder identity. */
   readonly id: string
   /**
-   * Workspace directory in Host spelling. Folders follow the directory rather
-   * than the Workspace id, so removing and re-adding a Workspace keeps them.
+   * The registered Workspace that owns the folder. Its directories can change
+   * and another Workspace can share them, so only the id tells whose it is.
    */
-  readonly workspacePath: string
+  readonly workspaceId: string
   /** Trimmed display name, unique within its Workspace. */
   readonly name: string
   /** Creation time in epoch milliseconds. */
   readonly createdAt: number
 }
 
-/** Every folder plus the folder each Session belongs to. */
+/** Every folder of a registered Workspace, plus the folder each Session belongs to. */
 export interface WorkspaceFolderState {
   readonly folders: readonly WorkspaceFolder[]
   /** Session id to folder id; a Session absent here is outside every folder. */

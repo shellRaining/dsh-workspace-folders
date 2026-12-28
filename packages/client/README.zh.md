@@ -69,8 +69,10 @@ kind: "package-group"
 | [`ui-tool/`](ui-tool/README.zh.md) | 编排工具调用树与按工具键控的视图 | — |
 | [`ui-goal/`](ui-goal/README.zh.md) | 展示与管理当前目标 | — |
 | [`ui-trajectory/`](ui-trajectory/README.zh.md) | 提供 agent（智能体）活动的其他视图 | — |
-| [`ui-commands/`](ui-commands/README.zh.md) | 提供会话感知的命令发现与分发 | — |
-| [`ui-input-trigger/`](ui-input-trigger/README.zh.md) | 协调内联命令与引用建议 | — |
+| [`commands/`](commands/README.zh.md) | 定义插件注册客户端命令和装饰宿主命令的方式 | `ctx.commandUi`（服务定义） |
+| [`ui-commands/`](ui-commands/README.zh.md) | 按会话提供命令发现、派发和弹窗 | `ctx.commandUi`（服务提供方） |
+| [`input-trigger/`](input-trigger/README.zh.md) | 协调内联命令与引用建议 | `ctx.inputTriggers` |
+| [`ui-input-trigger/`](ui-input-trigger/README.zh.md) | 在输入框中显示候选菜单 | — |
 | [`ui-skill/`](ui-skill/README.zh.md) | 向内联建议添加 skill（技能）引用 | — |
 | [`ui-reference/`](ui-reference/README.zh.md) | 统一的 Web `@file` / `@session` 引用 source | — |
 | [`ui-secret-mask/`](ui-secret-mask/README.zh.md) | 遮挡已发送用户文本中可识别的凭据 | — |
@@ -103,7 +105,7 @@ kind: "package-group"
 | [`ui-creation-recommendations/`](ui-creation-recommendations/README.zh.md) | 展示个性化页面卡片正文、位置选择和撤销 | — |
 | [`ui-plugin-recommendations/`](ui-plugin-recommendations/README.zh.md) | 展示官方插件卡片正文：目录文本与启用 | — |
 | [`ui-message-feedback/`](ui-message-feedback/README.zh.md) | 提供消息赞踩，以及从赞踩、`/feedback` 或会话标题栏菜单打开的反馈弹窗 | `ctx.feedbackUi` |
-| [`ui-directory-picker-browse/`](ui-directory-picker-browse/README.zh.md) | `directory.browser.web` Factory 的提供者：应用内「选择工作区目录」对话框 | — |
+| [`ui-directory-picker-browse/`](ui-directory-picker-browse/README.zh.md) | `directory.browser.web` Factory 的提供者：应用内「选择文件夹」对话框 | — |
 | [`ui-directory-picker-native/`](ui-directory-picker-native/README.zh.md) | `directory.browser.native` Factory 的提供者：无渲染的桌面或 Host OS 选择器驱动器 | — |
 | [`ui-open-in-app/`](ui-open-in-app/README.zh.md) | 在已安装应用中打开工作区目录的会话标题栏拆分按钮，以及文档预览里用默认应用打开单个文件的控件 | — |
 | [`ui-context-menu/`](ui-context-menu/README.zh.md) | 带捕获目标的类型化、可由插件扩展的右键上下文菜单 | `ctx.contextMenus` |

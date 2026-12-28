@@ -1316,7 +1316,7 @@ describe('registry-global session archive', () => {
       order.push(`activity:${sessionId}`)
       return [{ kind: 'probe' }, ...(await next())]
     })
-    result.ctx.on('workspace/session-stop', ({ sessionId }) => { order.push(`stop:${sessionId}`) })
+    result.ctx.on('workspace/session-stop', ({ sessionIds }) => { order.push(`stop:${sessionIds.join(',')}`) })
     result.ctx.on('workspace/session-stop', () => { throw new Error('job kill exploded') })
     result.ctx.on('domain/changed', (change) => { if (change.table === '') order.push('write') })
     const warn = vi.spyOn(result.ctx.logger, 'warn').mockImplementation(() => {})
@@ -1888,6 +1888,27 @@ describe('environments of workspaces', () => {
     const unknown = registry.environments.setResources(brandString<EnvironmentId>('unknown'), directories(web))
     await expect(unknown).rejects.toBeInstanceOf(EnvironmentUnknownError)
     await expect(unknown).rejects.toMatchObject({ environmentId: 'unknown' })
+  })
+
+  it('reports which directories are unavailable now, stored or not, by the rule of a write', async () => {
+    const web = await makeDir('gone-web')
+    const docs = await makeDir('gone-docs')
+    const file = join(base, 'gone-file')
+    await writeFile(file, 'not a directory')
+    const { registry } = await harness()
+    const workspace = await registry.create(web)
+    const environments = registry.environments
+    await environments.setResources(workspace.defaultEnvironmentId, directories(web, docs))
+    expect(await environments.unavailable(directories(web, docs))).toEqual([])
+    // A stored directory that disappears stays in the record, and a write that keeps it is still accepted.
+    await rm(docs, { recursive: true })
+    expect(environments.require(workspace.defaultEnvironmentId).resources).toEqual(directories(web, docs))
+    await expect(environments.setResources(workspace.defaultEnvironmentId, directories(docs, web))).resolves.toBeDefined()
+    // The answer keeps the given order and covers a list no record stores: missing, a file, and a relative path.
+    const missing = join(base, 'gone-never-there')
+    expect(await environments.unavailable(directories(missing, web, file, docs, '.')))
+      .toEqual(directories(missing, file, docs, '.'))
+    expect(await environments.unavailable([])).toEqual([])
   })
 
   it('keeps a stored resource whose directory is gone and starts new Sessions in the first resource', async () => {

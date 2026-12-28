@@ -78,7 +78,7 @@ kind: "package-reference"
 <a id="child-model-choices"></a>
 ### 子级模型选择
 
-本地子级只捕获一次创建者的 `agent.model.current()` 选择，再应用配置和请求中的覆盖值。更改 provider 或 model 但未指定强度时，使用所选模型的默认强度。创建需要完整的 provider/model 选择。管理器在异步准备前捕获该选择，并在调用后端前校验显式模型覆盖；被拒绝的覆盖保留 `LlmError` 的名称、代码与消息。创建者后续切换不改变子级。
+本地子 Agent 从创建者的 `agent.model.current()` 继承当前模型，从 `agent.options.maxTokens` 继承输出上限。配置和请求中的覆盖值优先，管理器单独设置子 Agent 的委派深度。更改 provider 或 model 但未指定强度时，使用所选模型的默认强度。创建需要完整的 provider/model 选择。管理器在异步准备前捕获该选择，并在调用后端前校验显式模型覆盖；被拒绝的覆盖保留 `LlmError` 的名称、代码与消息。创建者后续切换不改变子级。
 
 在发布或接受初始输入前，管理器在任何继承的 fork 历史之后追加 descriptor 和子级自身的 `model/selection`。即使初始选择与创建者相同，也会记录。后续选择使用子级的 `agent.model`；descriptor 不记录模型字段。已经准备的步骤保持原模型，后续步骤和冷恢复使用子级已记录的选择。
 
@@ -120,18 +120,18 @@ kind: "package-reference"
 | [`src/activation.ts`](src/activation.ts) | 执行期记录、容量槽、子级锁与本地输出捕获 |
 | [`src/continuation-messages.ts`](src/continuation-messages.ts) | agent 消息、返回指引与结算通知 |
 | [`src/types.ts`](src/types.ts) | 公开的请求、结果与提供方约定 |
-| [`src/descriptor.ts`](src/descriptor.ts) | 版本化的 `subagent/descriptor` 会话事件词汇 |
+| [`src/descriptor.ts`](src/descriptor.ts) | 版本化的 `subagent/descriptor` 事件类型，以及对已存储描述记录的严格 Zod 校验 |
 | [`src/catalog.ts`](src/catalog.ts) | parent 自有的 `subagent/catalog` 事件与分块 host projection |
 | [`src/child-agent.ts`](src/child-agent.ts) | 子级组装、委派策略、深度辅助函数 |
 | [`src/model-selection.ts`](src/model-selection.ts) | 初始选择要求，以及从子级模型投影兼容恢复 |
 | [`src/list-children.ts`](src/list-children.ts) | 直接与递归的 parent 目录读取 |
 | [`src/control.ts`](src/control.ts) | 浏览器控制请求校验与稳定失败分码 |
 | [`src/control-types.ts`](src/control-types.ts) | client-safe 的目录行、控制面请求、回执与失败 |
-| [`src/archive-admission.ts`](src/archive-admission.ts) | Workspace 注册表归档准入中的 `subagent` 族：运行中的子孙及其父级取消 |
+| [`src/archive-admission.ts`](src/archive-admission.ts) | Workspace 注册表归档准入中的 `subagent` 族：运行中的子孙，以及停止时对它们的 dispose |
 
 ### 提供方声明
 
-服务在创建前校验请求能力，并把执行绑定到该确切提供方实例。管理器接收绑定后的操作，而不再按名称查找提供方。本地提供方只声明 `continuable` 以及子级是否继承父级上下文。提供方继承上下文时，管理器通过父级 Session 的[只读数据视图](../../core/session-data/README.zh.md)执行 fork，保留截至最近一个已完成轮次的历史。若父级尚未完成任何轮次，子级启动时不继承历史。管理器在创建子级前捕获父级模型设置、委派权限和组合。外部提供方保留 `start()` 作为传输适配器，并保留各自的权限系统；统一管理器拥有已发布的执行。依赖后代结果的工作必须显式等待。
+服务在创建前校验请求能力，并把执行绑定到该确切提供方实例。管理器接收绑定后的操作，而不再按名称查找提供方。本地提供方只声明 `continuable` 以及子级是否继承父级上下文。本地提供方声明继承上下文时，管理器通过父级 Session 的[只读数据视图](../../core/session-data/README.zh.md)按[切点](../subagent-fork-in-process/README.zh.md#seed-boundary)继承对话。插件可以在父级步骤内或步骤外调用 `startActivation()`。待处理输入仍归父级。管理器在创建子级前捕获父级模型设置、委派权限和组合。外部提供方保留 `start()` 作为传输适配器，并保留各自的权限系统；统一管理器拥有已发布的执行。依赖后代结果的工作必须显式等待。
 
 外部提供方为每次执行生成新的 `SubagentRun.id`，在运行时共享的 Session id 命名空间中跨所有父级和提供方保持唯一。与驻留 Agent、Session 或 activation 冲突时，启动以 `DUPLICATE_CHILD` 拒绝，并释放新的外部句柄，不替换已有执行。
 
@@ -160,7 +160,7 @@ kind: "package-reference"
 - **注册受 effect 作用域约束**——移除提供方会阻止新启动，但绝不撤销已接受的运行。
 - **Agent 消息权限由树决定**——确切在线发送者和目标必须属于同一个根。冷投递验证目标描述符和创建目录后仅恢复目标。最终收件箱准入重新检查发送者与 subagent 树根；恢复失败释放新建实例。
 - **描述符仅进日志**——它是会话事件，不进入模型历史，并跨压缩（compaction）保留；写入器记录身份与委派后端，模型选择属于子级自身的 `model/selection` 事件。历史组装字段与 one-shot 描述符仍可读取。
-- **本 runtime 为子代理回答归档准入**（[接缝](../../workspace/workspace/README.zh.md)）——活动查询、以父级原因取消和步骤执行前的拒绝都使用托管实例的创建祖先，即使中间创建者已离线。尚无已发布 Activation 的 Agent 使用在线 header 血缘；普通 fork 保持独立。名称取自当前身份投影中的最新 descriptor，且该 descriptor 必须属于孩子自身的日志；身份缺失、无效、来自继承或没有名称时只报告 id。报告不依赖 Session query 服务，并在身份投影注册完成后启用。每次取消的失败都单独收敛。Agent 注册表拥有父级回合，job 提供方拥有任务，API Session Controller 检查已归档 Session 和可用的 header 血缘。
+- **本 runtime 为子代理回答归档准入**（[接缝](../../workspace/workspace/README.zh.md)）——活动查询、停止和步骤执行前的拒绝都使用托管实例的创建祖先，即使中间创建者已离线。`workspace/session-stop` drain 并 dispose 每个本身是被停止会话或是其后代的托管 Activation，中止被停止树根下的物化，并以父级原因取消没有托管 Activation 的运行中子孙；准入保持开放，因此仍然在线的被停止会话可以再次委派。尚无已发布 Activation 的 Agent 使用在线 header 血缘；普通 fork 保持独立。名称取自当前身份投影中的最新 descriptor，且该 descriptor 必须属于孩子自身的日志；身份缺失、无效、来自继承或没有名称时只报告 id。报告不依赖 Session query 服务，并在身份投影注册完成后启用。每次取消的失败都单独收敛。Agent 注册表拥有父级回合，job 提供方拥有任务，API Session Controller 检查已归档 Session 和可用的 header 血缘。
 
 </details>
 

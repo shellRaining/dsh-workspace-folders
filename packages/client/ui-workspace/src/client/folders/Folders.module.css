@@ -8,8 +8,13 @@
   --workspace-session-title-size: 12px;
 }
 
-.section > * + * {
+/* Every row but the first, without a sibling combinator, as the Workspace group spaces its rows. */
+.section > * {
   margin-top: 2px;
+}
+
+.section > :where(:first-child) {
+  margin-top: 0;
 }
 
 .section > .overflow {

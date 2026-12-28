@@ -36,7 +36,7 @@ export function installArchivedFilterShortcut(ctx: Context, view: {
   const tw = ctx.locale.bind('workspace')
   const mode = (filter: ArchivedFilter): string => tw(LABEL[filter])
   // Fork features start with the fork's Remote, like the folder menus.
-  ctx.inject(['remote.workspaceFolders'], (child) => {
+  ctx.inject(['remote:workspaceFolders'], (child) => {
     const shortcuts = child.shortcuts
     if (shortcuts.platform !== 'macos') return
     child.effect(() => shortcuts.registerFixed({

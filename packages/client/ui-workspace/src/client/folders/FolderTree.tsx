@@ -158,9 +158,9 @@ export function useFolderTree(options: FolderTreeOptions): FolderTree {
     if (view.folders.some(folder => folder.id === revealFolder)) share.setCollapsed(revealFolder, false)
   }, [share, revealFolder, collapsedIds, view.folders])
 
-  const folderIdsOf = (group: GroupNode): ReadonlySet<string> => new Set(group.cwd === undefined
+  const folderIdsOf = (group: GroupNode): ReadonlySet<string> => new Set(group.workspaceId === undefined
     ? []
-    : view.folders.filter(folder => folder.workspacePath === group.cwd).map(folder => folder.id))
+    : view.folders.filter(folder => folder.workspaceId === group.workspaceId).map(folder => folder.id))
   /** The folder of `group` holding a Session, by the rendered state. */
   const folderIn = (group: GroupNode, sessionId: SessionId): string | undefined => {
     const folderId = view.draft?.sessionId === sessionId ? view.draft.folderId : view.members[sessionId]
@@ -182,8 +182,8 @@ export function useFolderTree(options: FolderTreeOptions): FolderTree {
     const next = new Map<string, readonly FolderSection[]>()
     const result = groups.map((group) => {
       const { workspaceId } = group
-      if (workspaceId === undefined || group.cwd === undefined || !group.expanded) return group
-      const folders = foldersOf(view.folders, group.cwd)
+      if (workspaceId === undefined || !group.expanded) return group
+      const folders = foldersOf(view.folders, workspaceId)
       if (folders.length === 0) return group
       const buckets = new Map<string, SessionNode[]>(folders.map(folder => [folder.id, []]))
       const loose: SessionNode[] = []
@@ -409,7 +409,7 @@ function FolderRow({
   const canCreate = useWorkspaceAccess(workspaceId, 'session/create')
   const target = {
     kind: 'workspaceFolder' as const,
-    value: { folderId: folder.id, workspacePath: folder.workspacePath, name: folder.name },
+    value: { folderId: folder.id, workspaceId, name: folder.name },
   }
   const menuOpener = useId()
   const menuOpen = useContextMenuOpener(opener => opener === menuOpener)

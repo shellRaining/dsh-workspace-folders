@@ -19,7 +19,7 @@
 - `src/client/contract/slots.ts`：`WorkspaceBrowserInjected` 的可选字段 `folders`。
 - `src/client/rows/WorkspaceBrowser.tsx`：`useFolderTree` 的调用、`split`、`commitDrop`、`rowKeys`、`headerDrop`、`render`、工作区行 `onCreate` 里的 `leaveDraft` 几处，以及 `FolderDialogs`。
 - `src/client/rows/Rows.tsx`：工作区行的可选属性 `sessionDrop`；`DRAG_PREVIEW_PROPERTIES` 里的 `--workspace-session-title-size`，让拖拽预览和列表里的字号一致。
-- `src/client/rows/Rows.module.css`：会话行标题的字号读取 `--workspace-session-title-size`，默认值是官方的 14px，实际取值写在 `src/client/folders/Folders.module.css`。
+- `src/client/rows/Rows.module.css`：会话行标题的字号读取 `--workspace-session-title-size`，默认值是官方的 14px，实际取值写在 `src/client/folders/Folders.module.css`。搜索结果行在 `SearchResultItem.tsx`，不读这个变量，保持官方字号。
 - `tsconfig.host.json`：`files` 加入 `src/folders/` 的两个文件，`references` 加入 `typert/protocol`。上游 master 在 0.2.2-rc.5 之后自带这个文件，并在仓库根目录的 `tsconfig.host.json` 里引用它，`main` 不再改根配置；从更早的标签切出的发布分支没有这个文件，仍按旧方式新建它，并在根配置里加一行引用。
 
 ## 改动规则
@@ -27,9 +27,11 @@
 - 新功能写进上面列出的自有目录，上游文件只加接入点。不格式化、不重命名、不顺手修上游代码。
 - `folders` 缺省时所有接入点都是恒等变换，浏览器和官方包完全一致。上游测试不传 `folders`，靠这一点保持全部通过。
 - 不新增、不修改测试，上游测试原样作为检查。我们的改动让上游测试失败时，改我们的代码。
-- 不往 `apply` 的 `inject` 列表、`shell.overlay` 里加东西，上游测试逐项断言了它们。文件夹的服务通过 `ctx.inject(['remote.workspaceFolders'])` 动态等待，对话框渲染在浏览器内部。
+- 不往 `apply` 的 `inject` 列表、`shell.overlay` 里加东西，上游测试逐项断言了它们。文件夹的服务通过 `ctx.inject(['remote:workspaceFolders'])` 动态等待，对话框渲染在浏览器内部。
 - 菜单项在 Remote 返回数据前不出现，上游测试断言的菜单内容因此不变。
 - 不改依赖，不动 `pnpm-lock.yaml`。宿主端只在运行时引用 DSH 安装里已有的包，构建时由 `fork/build.ts` 把它们声明为 peer。
+- 宿主端用到的 `storageDomain`、`workspaceRegistry` 和 `domain/changed` 事件来自上游清单没有依赖的包，`src/folders/host.ts` 自己声明了用到的那几个成员。类型检查和上游测试都发现不了这些接口的变化，换上游版本时要对照 `packages/workspace/workspace` 和 `packages/storage/storage-domain` 核对。
+- 文件夹按工作区 ID 归属，不按目录。浏览器端不用 `WorkspaceView.path` 判断归属：主目录可以修改，也可以由几个工作区共用。目录只在宿主端用于迁移和恢复，规则见 PLAN.md 第 3 节。
 
 ## 合并上游
 
