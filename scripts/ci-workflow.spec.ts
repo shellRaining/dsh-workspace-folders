@@ -203,8 +203,7 @@ describe('CI workflow', () => {
       expect(verdict.needs.every(id => typeof id === 'string' && id in jobs)).toBe(true)
       blocking.push(...(verdict.needs as string[]))
     }
-    // A job the verdict does not list must be needed by one it lists: a failed
-    // coverage shard skips its report job, and the verdict fails on a skip.
+    // A draft verdict must see a failed shard even when its report is skipped.
     const ci = loadWorkflow('.github/workflows/ci.yml')
     if (!isRecord(ci.jobs)) throw new TypeError('ci.yml must define jobs')
     const covered = new Set<string>()
@@ -221,13 +220,13 @@ describe('CI workflow', () => {
     const bookkeeping = ['all-checks-passed', 'node-24-bench-report']
     expect(Object.keys(ci.jobs).filter(id => !bookkeeping.includes(id) && !covered.has(id))).toEqual([])
     expect(blocking).not.toContain('node-24-bench-report')
-    expect(blocking).not.toContain('node-24-coverage')
     // Every blocking lane must contribute to a branch-protection verdict.
     expect(blocking.sort()).toEqual([
       'node-24',
       'node-24-bench',
       'node-24-build',
       'node-24-consumers',
+      'node-24-coverage',
       'node-24-coverage-report',
       'node-24-lint',
       'node-24-typecheck-cross-check',
@@ -324,7 +323,44 @@ describe('CI workflow', () => {
     const start: unknown = job.steps.find(step => isRecord(step) && step.name === 'Start Playwright browser install')
     if (!isRecord(start) || !isRecord(start.env)) throw new TypeError('the Playwright install step must define env')
     expect(String(start.env.PLAYWRIGHT_INSTALL_MODE)).toContain("&& 'browsers' || 'with-deps'")
-    expect(String(start.run)).toContain('exec playwright install "${deps[@]}" chromium webkit')
+    expect(String(start.run)).toContain('exec playwright install "${deps[@]}" chromium webkit || status=$?')
+  })
+
+  it('saves versioned Playwright browsers only from the first hosted master shard', () => {
+    const job = workflowJob(loadWorkflow('.github/workflows/ci.yml'), 'node-24-web-snapshot')
+    if (!Array.isArray(job.steps)) throw new TypeError('node-24-web-snapshot must define steps')
+    const steps = job.steps.filter(isRecord)
+    const path = '${{ env.PLAYWRIGHT_BROWSERS_PATH }}'
+    const cache = steps.filter(step => isRecord(step.with) && step.with.path === path)
+    expect(cache).toHaveLength(2)
+    const [restore, save] = cache
+    if (!restore || !save) throw new TypeError('Playwright must have a cache reader and writer')
+    const hosted = "vars.DSH_CI_FAILOVER_LINUX != 'selfhosted' || github.event.pull_request.user.login == 'dependabot[bot]'"
+    const version = steps.findIndex(step => step.id === 'playwright')
+    expect(steps[version]).toMatchObject({ if: hosted, 'working-directory': 'apps/web', 'continue-on-error': true })
+    expect(steps[version]?.run).toContain('require("playwright/package.json").version')
+    expect(restore).toMatchObject({
+      id: 'browsers',
+      if: "steps.playwright.outcome == 'success' && steps.playwright.outputs.version != ''",
+      uses: 'actions/cache/restore@v6.1.0',
+      'continue-on-error': true,
+    })
+    expect(job['runs-on']).toContain('-ubuntu-2404')
+    expect(job['runs-on']).toContain('dsh-ubuntu-24-04-')
+    const archive = { path, key: 'playwright-${{ runner.os }}-${{ runner.arch }}-ubuntu24-${{ steps.playwright.outputs.version }}-chromium-webkit' }
+    expect(restore.with).toEqual(archive)
+    expect(save).toMatchObject({
+      uses: 'actions/cache/save@v6.1.0',
+      if: "github.event_name == 'push' && github.ref == 'refs/heads/master' && matrix.shard == 1 && steps.browsers.outcome == 'success' && steps.browsers.outputs.cache-hit != 'true'",
+      'continue-on-error': true,
+      with: archive,
+    })
+    const index = (name: string) => steps.findIndex(step => step.name === name)
+    expect(version).toBeGreaterThan(index('Install dependencies and prepare bubblewrap'))
+    expect(steps.indexOf(restore)).toBeGreaterThan(version)
+    expect(steps.indexOf(restore)).toBeLessThan(index('Start Playwright browser install'))
+    expect(steps.indexOf(save)).toBeGreaterThan(index('Wait for Playwright browsers'))
+    expect(steps.indexOf(save)).toBeLessThan(index('Run web browser snapshot shard'))
   })
 
   it('writes the web snapshot shard shares once for every shard', () => {
@@ -677,7 +713,7 @@ describe('CI workflow', () => {
     // The split native jobs all resolve their pool through the Windows switch.
     for (const [jobName, job, cores, hosted] of [
       ['windows-build', windowsBuild, 16, 'dsh-windows-2025-16core'],
-      ['windows-coverage', windowsCoverage, 16, 'dsh-windows-2025-16core'],
+      ['windows-coverage', windowsCoverage, 8, 'dsh-windows-2025-16core'],
       ['windows-coverage-report', windowsCoverageReport, 8, 'dsh-windows-2025-8core'],
       ['windows-native-tests', windowsNativeTests, 2, 'dsh-windows-2025-16core'],
     ] as const) {
@@ -691,8 +727,18 @@ describe('CI workflow', () => {
         .toBe(`blacksmith-${cores}vcpu-windows-2025`)
     }
 
+    const coverageRunner = (mode: string, login: string) => evaluateRunsOn(windowsCoverage['runs-on'], {
+      vars: { DSH_CI_FAILOVER_WINDOWS: mode },
+      github: { event: { pull_request: { user: { login } } } },
+      fromJSON: JSON.parse,
+    })
+    expect(coverageRunner('', 'author')).toBe('dsh-windows-2025-16core')
+    expect(coverageRunner('selfhosted', 'author')).toEqual(['self-hosted', 'dsh-win-ci', 'windows'])
+    expect(coverageRunner('selfhosted', 'dependabot[bot]')).toBe('dsh-windows-2025-16core')
+    expect(coverageRunner('blacksmith', 'dependabot[bot]')).toBe('blacksmith-8vcpu-windows-2025')
+
     // windows-build runs the blocking build/site pair.
-    expect(windowsBuild.name).toBe('windows node 24 / build & observational')
+    expect(evaluateRunsOn(windowsBuild.name, { github: { event_name: 'push' } })).toBe('windows node 24 / build & observational')
     const buildSteps = windowsBuild.steps as unknown[]
     const buildCommands = buildSteps.filter((step): step is Record<string, unknown> & { run: string } => (
       isRecord(step) && typeof step.run === 'string'
@@ -791,7 +837,7 @@ describe('CI workflow', () => {
         DSH_PUBLINT_CONCURRENCY: "${{ vars.DSH_CI_FAILOVER_WINDOWS == 'selfhosted' && github.event.pull_request.user.login != 'dependabot[bot]' && '8' || '' }}",
       },
     })
-    expect(observational?.if).toBeUndefined()
+    expect(observational?.if).toBe(windowsCoverage.if)
     expect(buildCommands.findIndex(step => step.id === 'observational'))
       .toBeGreaterThan(buildCommands.findIndex(step => step.run === 'pnpm run check:ci:windows-blocking'))
     const report = buildCommands.find(step => step.name === 'Report Windows observational failures')
@@ -838,7 +884,6 @@ describe('CI workflow', () => {
 
     expect(aggregate.needs).not.toContain('windows')
     expect(windowsAggregate.needs).toEqual(['windows-publisher', 'windows-build', 'windows-coverage', 'windows-coverage-report', 'windows-native-tests'])
-    expect(windowsAggregate.name).toBe('windows checks passed')
     expect(windowsAggregate['runs-on']).toBe(aggregate['runs-on'])
     expect(windowsAggregate.if).toBe(aggregate.if)
     // The benchmark lane is a required verdict input and runs alone so its
@@ -1216,7 +1261,10 @@ describe('CI workflow', () => {
       if (file === 'ci-python.yml') {
         expect(Object.keys(child.on as Record<string, unknown>).sort()).toEqual(['pull_request', 'workflow_call'])
       } else {
-        expect(child.on).toEqual({ pull_request: null, workflow_call: null })
+        expect(child.on).toEqual({
+          pull_request: { types: ['opened', 'synchronize', 'reopened', 'ready_for_review'] },
+          workflow_call: null,
+        })
       }
       expect(child.permissions).toEqual({ contents: 'read' })
       expect(child.env).toEqual(linux.env)
@@ -1228,7 +1276,7 @@ describe('CI workflow', () => {
           ['pull_request', 'refs/pull/42/merge', true], ['push', 'refs/heads/master', true],
           ['push', 'refs/heads/topic', false], ['workflow_dispatch', 'refs/heads/master', false],
         ] as const) {
-          const github = { event_name: event, ref }
+          const github = { event_name: event, ref, event: { pull_request: { draft: false } } }
           expect(runInNewContext(job.if, { github }, { timeout: 1000 }), `${name}: ${event} ${ref}`).toBe(expected)
         }
       }
@@ -1889,6 +1937,27 @@ describe('Python release workflows', () => {
     if (platform === 'Windows') {
       expect(test).toHaveProperty('shell', 'pwsh')
       expect(test?.run).toContain('if ($LASTEXITCODE -ne 0) { throw')
+    }
+  })
+
+  it('builds the static Landlock launcher before packaging Linux wheels in GitLab', () => {
+    const workflow = loadWorkflow('.gitlab-ci.yml')
+    const runtimeWheel = workflow['.runtime-wheel']
+    if (!isRecord(runtimeWheel) || !Array.isArray(runtimeWheel.script)) {
+      throw new TypeError('GitLab CI must define the runtime wheel script')
+    }
+    const steps: unknown[] = runtimeWheel.script
+    const launcher = steps.findIndex(step => typeof step === 'string' && step.includes('pnpm --dir native/system run build:native'))
+    const packaging = steps.findIndex(step => typeof step === 'string' && step.includes('scripts/build-exe-for-python-sdk.ts'))
+    expect(launcher).toBeGreaterThanOrEqual(0)
+    expect(launcher).toBeLessThan(packaging)
+    expect(steps[launcher]).toContain('if [ "${PLATFORM#linux-}" != "$PLATFORM" ]')
+    expect(steps[launcher]).toContain('musl-tools')
+    for (const platform of ['linux-x64', 'linux-arm64']) {
+      expect(workflow[`runtime-${platform}`]).toMatchObject({
+        extends: '.runtime-wheel',
+        variables: { PLATFORM: platform },
+      })
     }
   })
 
