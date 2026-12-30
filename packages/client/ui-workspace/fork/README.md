@@ -42,6 +42,7 @@ dsh plugin --profile <profile> add @shellraining/dsh-workspace-folders
 | 0.1.9 | 0.3.0-rc.5 |
 | 0.1.10 | 0.4.0-rc.1 |
 | 0.1.11 | 0.4.0-rc.2 |
+| 0.1.12 | 0.4.0-rc.2 |
 
 ## 数据
 
@@ -57,4 +58,4 @@ dsh plugin --profile <profile> add @shellraining/dsh-workspace-folders
 
 ## 来源与许可
 
-代码来自 [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) 的 `packages/client/ui-workspace`，按 MIT 许可证分发，保留上游版权声明。维护规则见仓库里的 [`packages/client/ui-workspace/AGENTS.md`](https://github.com/shellRaining/dsh-workspace-folders/blob/main/packages/client/ui-workspace/AGENTS.md)。
+代码来自 [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) 的 `packages/client/ui-workspace`，按 MIT 许可证分发，保留上游版权声明。图标改自 [Phosphor Icons](https://phosphoricons.com)（MIT，Copyright (c) 2023 Phosphor Icons）。维护规则见仓库里的 [`packages/client/ui-workspace/AGENTS.md`](https://github.com/shellRaining/dsh-workspace-folders/blob/main/packages/client/ui-workspace/AGENTS.md)。
