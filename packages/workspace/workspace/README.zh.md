@@ -99,6 +99,7 @@ environments.mainDirectory(project.defaultEnvironmentId) // the main directory; 
 
 当会话不应再出现在分组中时隐藏它：它会从可见列表中消失，但其会话、历史与在项目中的位置都保持不变。仍有工作在跑的会话——它自己的回合、运行中的子代理、后台任务或活跃提醒——不会被藏在这些工作之下：注册表会拒绝并列出还在跑的内容；调用方若要求先停止这些工作，注册表会按用户自己的停止操作同样的方式停掉它们，然后再隐藏。当被隐藏的会话应重新出现时恢复它：它会回到其项目下记录的位置；不属于任何项目时则回到 Ungrouped，并从一份正常收尾的日志继续对话。项目不再需要时移除它：它离开列表，而其文件夹、文件与会话历史绝不受影响——这些会话变成 Ungrouped。之后再次添加同一目录会从空项目开始，不会带回旧会话。
 
+<a id="deleting-sessions"></a>
 ### 删除会话
 
 当会话的历史应当消失时，永久删除它：该会话、它创建的每个子代理、从它发起的每个侧边对话，会一起从会话持久化和项目列表中移除。该会话的普通 fork 保留自己的历史副本，不受影响。创建它的会话仍然存在时，子代理不能单独删除；另一进程（例如终端或 SDK 进程）正打开着的会话，在任何改动之前就会被拒绝。删除进行期间，这些会话的 live Agent 被释放，schedule 等所有者删除各自的数据。删除失败时，仍然存在的会话保留原有的归档状态和置顶。删除需要支持删除的会话持久化后端；SQLite 后端不支持。
@@ -174,7 +175,7 @@ Workspace 注册不意味着拥有其目录。未来的破坏性文件系统操�
 - [领域 KV 存储 Agent Note](../../../.agents/notes/implemented/architecture/2026-07-24-domain-kv-storage-and-workspace.zh.md)——为什么项目记录使用领域数据形式。
 - [会话环境决策](../../../.agents/notes/implemented/architecture/2026-12-07-session-environment-profiles.zh.md)——为什么项目按 id 分组并各自拥有一个已保存环境。
 - [Workspace UI 产品流 Agent Note](../../../.agents/notes/archived/feature/2026-07-25-workspace-ui-product-flow.md)——首次启动如何从会话历史构建项目，以及 GUI 如何排序。
-- [永久删除会话 Agent Note](../../../.agents/notes/proposed/feature/2026-12-03-permanent-session-deletion.zh.md)——删除为何按释放、预留、所有者清理、删除、注册表更新的顺序执行，以及哪些方案被否决。
+- [永久删除会话 Agent Note](../../../.agents/notes/implemented/feature/2026-12-03-permanent-session-deletion.zh.md)——删除为何按一次准备事件、预留、删除、注册表更新、结算的顺序执行，以及哪些方案被否决。
 - [历史删除 Workspace 注册记录决策](../../../.agents/notes/archived/feature/2026-07-27-workspace-registration-deletion.md)——为什么移除项目绝不会删除其文件夹或会话。
 
 -----

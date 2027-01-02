@@ -99,6 +99,7 @@ A session belongs to the project that accounts its id: `attachSession` prepends 
 
 Hide a session from the grouping when it should stop appearing there: it disappears from the visible list, while its session, history, and place in the project stay intact. A session with running work — its own turn, a running subagent, a background job, or an active reminder — is not hidden underneath that work: the registry refuses with the list of what runs, and a caller that asks to stop the work first has it stopped the way the user's own stop actions do, then hidden. Restore a hidden session when it should appear again: it returns to its recorded position under its project, or to the ungrouped sessions when it belongs to none, and continues the conversation from a regularly ended log. Remove a project when it is no longer needed: it leaves the list, and its folder, files, and session histories are never touched — those sessions become ungrouped. Adding the same directory again afterwards starts a fresh project without the old sessions.
 
+<a id="deleting-sessions"></a>
 ### Deleting sessions
 
 Delete a session permanently when its history should be gone: the session, every subagent it created, and every side conversation started from it are removed from session persistence and from the project list together. Ordinary forks of the session keep their own copy of the history and stay. A subagent cannot be deleted on its own while the session that created it still exists, and a session that another process has open, such as a terminal or SDK process, is refused before anything changes. While the deletion runs, their live Agents are released and owners such as schedules remove their own data. When the deletion fails, the sessions that still exist keep their archive state and pins. Deletion needs a session persistence backend that supports it; the SQLite backend does not.
@@ -173,7 +174,7 @@ Read these pages when this package's view is not enough: the subsystem reference
 - [domain KV storage Agent Note](../../../.agents/notes/implemented/architecture/2026-07-24-domain-kv-storage-and-workspace.md) — why project records use the domain data form.
 - [Session environment decision](../../../.agents/notes/implemented/architecture/2026-12-07-session-environment-profiles.md) — why projects group by id and each owns one saved environment.
 - [Workspace UI product-flow Agent Note](../../../.agents/notes/archived/feature/2026-07-25-workspace-ui-product-flow.md) — how the first start builds projects from session history and how the GUI orders them.
-- [permanent Session deletion Agent Note](../../../.agents/notes/proposed/feature/2026-12-03-permanent-session-deletion.md) — why deletion runs as release, reservation, owner clean-up, removal, and registry update, and which alternatives were rejected.
+- [permanent Session deletion Agent Note](../../../.agents/notes/implemented/feature/2026-12-03-permanent-session-deletion.md) — why deletion runs as one preparation event, reservation, removal, registry update, and settlement, and which alternatives were rejected.
 - [historical Workspace registration deletion decision](../../../.agents/notes/archived/feature/2026-07-27-workspace-registration-deletion.md) — why removing a project never deletes its folder or sessions.
 
 -----
